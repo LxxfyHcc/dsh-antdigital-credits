@@ -1,6 +1,6 @@
 {
   "name": "dsh-antdigital-credits",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Shows AntDigital MaaS Token Plan credits and balance inside DeepSeek Harness, with one-click console login.",
   "license": "MIT",
   "type": "module",
@@ -19,6 +19,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "docs/images/*.png",
     "README.md",
     "LICENSE"
   ],

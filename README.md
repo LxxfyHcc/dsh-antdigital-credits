@@ -6,7 +6,7 @@
 - 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
 - 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
-- 当前版本：1.2.4
+- 当前版本：1.2.5
 
 > 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
@@ -111,6 +111,30 @@
 5. 如果控制台页面提示需要完成实名认证、邀请活动或其他步骤，按页面提示操作。
 
 > 新用户免费额度属于蚂蚁数科的活动，可能会调整或结束；请以控制台当前页面为准。
+
+### 邀请好友，双方各得 2,000 Credits
+
+[![蚂蚁数科 MaaS「邀请有礼」弹窗](docs/images/antdigital-invite-reward.png)](docs/images/antdigital-invite-reward.png)
+
+控制台左下角的「邀请新人」入口会打开「邀请有礼」弹窗，可以复制邀请链接或推荐码分享给好友：
+
+- 好友通过邀请链接注册，或在注册后 24 小时内填写推荐码并绑定邀请关系后，双方各得 2,000 Credits。截图中的账号已累计成功邀请 2 人、获得 4,000 Credits。
+- 仅限新用户参与；每日拉新上限 10 人。
+- 邀请链接和推荐码的有效期、奖励到账时间及其他规则以页面和「活动细则」为准；邀请奖励会作为单独的套餐出现在「我的订阅」中。
+
+> 截图中的邀请人数和奖励只是示例。活动由蚂蚁数科提供并可能随时调整，本插件不参与活动规则，也不会自动领取或邀请。
+
+### 在控制台查看 Credits 明细
+
+[![蚂蚁数科 MaaS 控制台「我的订阅」页面](docs/images/antdigital-console-subscription.png)](docs/images/antdigital-console-subscription.png)
+
+登录控制台后打开「我的订阅」，可以查看：
+
+- 顶部「可用 Credit 总余额」显示剩余 / 总量（截图中为 5,466.95 / 6,000），「本月已消耗 Credit」显示本月已用（533.05），以及生效中套餐数量（3 个）。
+- 每个套餐卡片显示已用 / 总量、剩余百分比、到期日期和状态。截图中第一个套餐为 500.68 / 2,000，右侧显示剩余 74.96%；邀请奖励、试用包等会分别列出。
+- 页面提示套餐按「先买先扣」消耗，到期时未使用的余额自动作废。
+
+插件把这些数据汇总后显示在设置页：剩余 / 总量、已用、最早到期，以及一个生效套餐名称（控制台返回的第一个生效套餐）。插件不会列出每个套餐的完整明细，具体套餐请以控制台「我的订阅」为准；截图中的数值只是示例，会随使用变化。
 
 ## 安装
 
@@ -465,6 +489,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - `locale/zh.json`、`locale/en.json`：插件详情页元数据和界面语言资源。
 - `cordis.patch.yml`：把插件注册到 DSH 的 Loader patch。
 - `icon.svg`：插件图标。
+- `docs/images/`：README 使用的控制台截图。
 - `package.json`：插件清单、导出项、打包文件列表和版本号。
 - 打包：在插件目录执行 `pnpm pack`，会生成 `dsh-antdigital-credits-<版本>.tgz`；发布用的源码 ZIP 可用 `git archive` 生成。
 - 已验证环境：Windows、DSH Desktop 0.2.2-rc.5。一键登录使用 Node 自带的 WebSocket 连接 Edge/Chrome 的 DevTools 调试端口。
@@ -472,6 +497,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 版本记录
 
+- **1.2.5**：README 增加「邀请有礼」和「我的订阅」两张控制台截图及说明；功能与 1.2.4 相同。
 - **1.2.4**：补充新用户注册领取积分和 DSH 的 `antdigital` 模型配置步骤，以及模型 API Key/模型 ID 的排查说明；功能与 1.2.3 相同。
 - **1.2.3**：补充详细使用说明（功能、安装、一键登录、手动 Cookie、设置页、输入框胶囊、隐私、排查和限制）；功能与 1.2.2 相同。
 - **1.2.2**：添加 MIT 许可证。
@@ -525,6 +551,30 @@ Existing AntDigital MaaS users can skip this section.
 5. If the console asks for identity verification, an invitation activity or another step, follow the page.
 
 > The new-user offer is an AntDigital promotion and may change or end. Check the current console page.
+
+### Invite friends and earn Credits
+
+[![AntDigital MaaS "Invite friends" dialog](docs/images/antdigital-invite-reward.png)](docs/images/antdigital-invite-reward.png)
+
+The **Invite** entry at the bottom left of the console opens this dialog. Share the invite link or referral code with friends:
+
+- A new user who registers through the invite link, or enters the referral code within 24 hours of registration and binds the invitation, gives both sides 2,000 Credits. The account in the screenshot has invited 2 users and earned 4,000 Credits.
+- The activity is for new users only; the daily limit is 10 invited users.
+- Link/code validity, reward timing and other rules are subject to the page and its **Activity rules**; invitation rewards appear as separate plans under **My subscription**.
+
+> The invitation count and rewards in the screenshot are only examples. The activity is provided by AntDigital and may change at any time; this plugin does not take part in its rules and never claims or sends invitations for you.
+
+### Check Credits in the console
+
+[![AntDigital MaaS console "My subscription" page](docs/images/antdigital-console-subscription.png)](docs/images/antdigital-console-subscription.png)
+
+Sign in to the console and open **My subscription** to see:
+
+- The top **Available Credit** total shows remaining / total (5,466.95 / 6,000 in the screenshot), **Credit consumed this month** shows this month's usage (533.05), and the number of active plans (3).
+- Each plan card shows used / total, remaining percentage, expiry date and status. In the screenshot the first plan is 500.68 / 2,000 with 74.96% remaining; invitation rewards, trial plans and other plans are listed separately.
+- The page notes that plans are consumed first-purchased-first, and unused balance expires automatically.
+
+The plugin aggregates these values into remaining / total, used, earliest expiry and one active plan name (the first active plan returned by the console). It does not list every plan; use **My subscription** in the console for the full breakdown. The numbers in the screenshot are examples and change with usage.
 
 ### Install
 
