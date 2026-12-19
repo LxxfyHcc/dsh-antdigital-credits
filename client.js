@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
       'notConfigured': '尚未配置控制台 Cookie。',
       'loading': '正在读取…',
       'cookieLabel': '控制台 Cookie',
-      'cookieHint': '在已登录 maas.antdigital.com 的浏览器里打开开发者工具 → Network，选中一条 Host 为 maas.antdigital.com 的请求，右键 → 复制 →「复制请求标头」（或「复制为 cURL」），把整段内容粘贴到这里即可，插件会自动提取其中的 Cookie 行。只粘贴 Cookie 值也可以。Cookie 只保存在本机凭据库，仅发送给 maas.antdigital.com；它随控制台登录态过期，过期后重新粘贴即可。',
+      'cookieHint': '在已登录 maas.antdigital.com 的浏览器里打开开发者工具 → Network，刷新页面或点开一次控制台请求，然后选中一条 Host 为 maas.antdigital.com 的 XHR/Fetch 请求，右键 → 复制 →「复制请求标头」（或「复制为 cURL」），把整段内容粘贴到这里即可，插件会自动提取其中的 Cookie 行。只粘贴 Cookie 值也可以。Cookie 只保存在本机凭据库，仅发送给 maas.antdigital.com；它随控制台登录态过期，过期后重新粘贴即可。',
       'cookiePlaceholder': '粘贴 Cookie 值，或整段「复制请求标头」/ cURL 内容',
       'cookiePlaceholderReplace': '已保存 Cookie。粘贴新的 Cookie 可替换它。',
       'save': '保存 Cookie',
@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
       'notConfigured': 'No console Cookie is configured yet.',
       'loading': 'Loading…',
       'cookieLabel': 'Console Cookie',
-      'cookieHint': 'In a browser signed in to maas.antdigital.com, open Developer Tools → Network, right-click a request whose host is maas.antdigital.com, choose Copy → Copy request headers (or Copy as cURL), and paste the whole text here; the plugin extracts its Cookie line. Pasting only the Cookie value also works. The Cookie is stored in this machine\'s credential store and sent only to maas.antdigital.com. It expires with the console session; paste a new one when it does.',
+      'cookieHint': 'In a browser signed in to maas.antdigital.com, open Developer Tools → Network, reload the page or trigger a console request, then right-click an XHR/Fetch request whose host is maas.antdigital.com, choose Copy → Copy request headers (or Copy as cURL), and paste the whole text here; the plugin extracts its Cookie line. Pasting only the Cookie value also works. The Cookie is stored in this machine\'s credential store and sent only to maas.antdigital.com. It expires with the console session; paste a new one when it does.',
       'cookiePlaceholder': 'Paste the Cookie value, or the whole copied request headers / cURL',
       'cookiePlaceholderReplace': 'A Cookie is saved. Paste a new one to replace it.',
       'save': 'Save Cookie',
@@ -326,7 +326,7 @@ window.__ModuleLoader__.load({
 
     function CreditsSection(props) {
       const t = props.t
-      const { status, error, reload } = useStatus(true)
+      const { status, error } = useStatus(true)
       const [draft, setDraft] = useState('')
       const [busy, setBusy] = useState(undefined)
       const [notice, setNotice] = useState(undefined)
@@ -409,7 +409,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const refresh = () => run('refreshing', async () => { await reload() })
+      const refresh = () => run('refreshing', async () => { await refreshAllStatus() })
 
       const startLogin = () => run('login', async () => {
         setNotice(undefined)
