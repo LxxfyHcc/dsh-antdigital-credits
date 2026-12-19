@@ -568,11 +568,9 @@ window.__ModuleLoader__.load({
       return typeof provider === 'string' && provider !== '' ? provider : undefined
     }
 
-    function ComposerCredits(props) {
+    function ComposerCreditsView(props) {
       const t = props.t
-      const useProjection = props.useProjection
-      const projection = typeof useProjection === 'function' ? useProjection('modelSelection') : undefined
-      const owned = selectedProviderOf(projection) === 'antdigital'
+      const owned = props.owned === true
       const { status, error } = useStatus(owned)
       if (!owned) return null
       if (status === undefined) {
@@ -625,6 +623,38 @@ window.__ModuleLoader__.load({
       }, label)
     }
 
+    function ComposerCreditsProjection(props) {
+      const useProjection = props.useProjection
+      const projection = typeof useProjection === 'function' ? useProjection('modelSelection') : undefined
+      return h(ComposerCreditsView, {
+        t: props.t,
+        owned: selectedProviderOf(projection) === 'antdigital',
+      })
+    }
+
+    function ComposerCreditsDirectory(props) {
+      const useProjection = props.useProjection
+      const projection = typeof useProjection === 'function' ? useProjection('modelSelection') : undefined
+      const state = React.useSyncExternalStore(
+        (onChange) => props.directory.subscribe(onChange),
+        () => props.directory.getSnapshot(),
+      )
+      useEffect(() => {
+        if (typeof props.load === 'function') props.load()
+      }, [props.directory])
+      const provider = state?.current?.provider ?? selectedProviderOf(projection)
+      return h(ComposerCreditsView, {
+        t: props.t,
+        owned: provider === 'antdigital',
+      })
+    }
+
+    function ComposerCredits(props) {
+      return props.directory !== undefined
+        ? h(ComposerCreditsDirectory, props)
+        : h(ComposerCreditsProjection, props)
+    }
+
     // --- plugin entry ------------------------------------------------------
 
     return {
@@ -661,13 +691,27 @@ window.__ModuleLoader__.load({
           }
         })
 
-        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-          name: 'conversation.input.right',
-          id: 'antdigital-credits-composer',
-          order: 5,
-          locale: namespace,
-          inject: () => ({ t }),
-        }, ComposerCredits))
+        ctx.inject(['slots', 'modelDirectories'], (scope) => {
+          scope.slots.inject('conversation.input.right', () => scope.slots.register({
+            name: 'conversation.input.right',
+            id: 'antdigital-credits-composer',
+            order: 5,
+            locale: namespace,
+            inject: (sessionId) => {
+              if (typeof sessionId !== 'string' || sessionId === '') return { t }
+              try {
+                const directory = scope.modelDirectories.directoryFor(sessionId)
+                return {
+                  t,
+                  directory: directory.store,
+                  load: () => { directory.load().catch(() => {}) },
+                }
+              } catch {
+                return { t }
+              }
+            },
+          }, ComposerCredits))
+        })
       },
     }
   },

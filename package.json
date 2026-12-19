@@ -1,6 +1,6 @@
 {
   "name": "dsh-antdigital-credits",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Shows AntDigital MaaS Token Plan credits and balance inside DeepSeek Harness, with one-click console login.",
   "license": "MIT",
   "type": "module",
@@ -33,6 +33,7 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
         "@deepseek-ai/dsh-client-locale"
       ]
     }

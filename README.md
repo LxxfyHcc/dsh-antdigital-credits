@@ -6,7 +6,7 @@
 - 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
 - 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
-- 当前版本：1.2.5
+- 当前版本：1.2.6
 
 > 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
@@ -497,6 +497,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 版本记录
 
+- **1.2.6**：修复空白会话使用默认 `antdigital` 模型时，输入框积分胶囊不显示的问题；胶囊现在按模型目录解析出的当前模型（含默认模型）判断 provider。
 - **1.2.5**：README 增加「邀请有礼」和「我的订阅」两张控制台截图及说明；功能与 1.2.4 相同。
 - **1.2.4**：补充新用户注册领取积分和 DSH 的 `antdigital` 模型配置步骤，以及模型 API Key/模型 ID 的排查说明；功能与 1.2.3 相同。
 - **1.2.3**：补充详细使用说明（功能、安装、一键登录、手动 Cookie、设置页、输入框胶囊、隐私、排查和限制）；功能与 1.2.2 相同。
