@@ -1,70 +1,514 @@
 # dsh-antdigital-credits
 
-在 DeepSeek Harness（DSH）中显示蚂蚁数科 MaaS（[maas.antdigital.com](https://maas.antdigital.com)）控制台账号的 Token Plan 剩余 Credits 与按量付费余额。
+在 DeepSeek Harness（DSH）中显示蚂蚁数科 MaaS（[maas.antdigital.com](https://maas.antdigital.com)）控制台账号的 Token Plan 剩余 Credits、最早到期日期与按量付费余额，并支持在 DSH 内发起浏览器登录。
+
+- 仓库：<https://github.com/LxxfyHcc/dsh-antdigital-credits>
+- 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
+- 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
+- 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
+- 当前版本：1.2.3
+
+> 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
 ## 功能
 
-- **一键登录（推荐）**：在「设置 → 蚂蚁数科 MaaS」点「一键登录」，插件会打开一个独立的 Edge/Chrome 窗口并进入控制台登录页。登录成功后自动读取并保存 Cookie、关闭窗口，不用打开开发者工具。需要本机安装 Edge 或 Chrome。
-- **手动 Cookie**：也可以粘贴浏览器里复制的控制台 Cookie，或整段「复制请求标头」/ cURL 命令（自动提取 Cookie 行）。
-- **积分显示**：设置页显示剩余 / 已用 / 总量 Credits、最早到期时间与余额，每 5 分钟刷新；模型选择器的 provider 为 `antdigital` 时，输入框旁的胶囊直接显示剩余 Credits 与最早到期日期，悬停可查看已用、套餐、按量余额与更新时间。
-- 中英文界面。
+### 1. 一键登录
+
+在 DSH 的「设置 → 蚂蚁数科 MaaS」中点击「一键登录」，插件会：
+
+1. 查找本机的 Microsoft Edge 或 Google Chrome；
+2. 用插件专用的浏览器配置打开 `https://maas.antdigital.com/console`；
+3. 你在弹出的浏览器窗口中登录蚂蚁数科控制台；
+4. 插件检测到控制台 Cookie 后，调用控制台账号接口确认登录有效；
+5. 自动保存 Cookie 到本机凭据库，并关闭登录窗口。
+
+特点：
+
+- 不需要打开开发者工具，也不需要手动查找 Cookie。
+- 登录窗口使用**独立浏览器配置**，不会使用你平时浏览器的登录态。第一次使用一键登录时，需要在这个窗口里登录一次；之后登录态会保留，通常无需再次登录，直到控制台会话过期。
+- 登录成功后窗口会自动关闭；等待期间可点击「取消登录」。
+- 取消登录不会影响已经保存的 Cookie。
+- 登录窗口最多等待 10 分钟，超时会自动结束并关闭窗口。
+- 需要本机安装 Edge 或 Chrome。没有安装时请使用手动粘贴 Cookie。
+- 插件不会接触你的密码：登录、短信验证、支付宝扫码等都在浏览器页面里完成。
+
+### 2. 手动粘贴 Cookie
+
+适合不使用一键登录、浏览器无法启动、或想更换账号的场景。可以粘贴：
+
+- 只复制出来的 Cookie 值；
+- 一整行 `Cookie: ...`；
+- 开发者工具中的整段「复制请求标头」内容；
+- 「复制为 cURL (bash)」生成的命令；
+- PowerShell 形式的 `"cookie" = "..."`。
+
+插件会自动提取其中的 Cookie 行，先向控制台验证，再保存。粘贴格式错误或已过期时会给出提示。
+
+### 3. 设置页额度卡片
+
+在「设置 → 蚂蚁数科 MaaS」页面显示：
+
+- **剩余 / 总量 Credits**：Token Plan 剩余额度和总额度；
+- **已用**：已用 Credits 以及百分比（控制台提供时）； 
+- **最早到期**：当前生效套餐中最早的到期时间；
+- **按量余额**：控制台返回的按量付费余额（如可用）；
+- **套餐**：当前生效套餐的名称；
+- **更新于**：最近一次成功读取的时间。
+
+页面还提供「刷新」按钮，默认每 5 分钟自动刷新一次。
+
+### 4. 输入框积分胶囊
+
+当模型选择器的 provider 是 `antdigital` 时，输入框旁会出现一个胶囊：
+
+```text
+积分 5683.22 · 到期 2027-01-18
+```
+
+把鼠标悬停在胶囊上，可以查看更详细的信息：
+
+- 剩余 / 总量 Credits；
+- 已用 Credits 和百分比；
+- 最早到期的完整时间，以及「N 天后到期」这样的相对天数；
+- 当前套餐名称；
+- 按量付费余额；
+- 最后刷新时间。
+
+胶囊的显示状态：
+
+- 没有配置 Cookie：`积分 未配置`；
+- 读取失败：`积分 读取失败`，悬停可看具体错误；
+- 模型选择器选的不是 `antdigital` 提供商：胶囊不显示；
+- 控制台没有返回到期信息时：只显示 `积分 <剩余>`，不显示到期日期。
+
+### 5. 自动刷新与语言
+
+- 设置页和输入框胶囊都会在打开时读取一次，然后每 5 分钟刷新一次。
+- 保存或清除 Cookie、一键登录成功、点击设置页「刷新」后，正在显示的设置页和输入框胶囊会立即更新。
+- 界面支持中文和英文，根据 DSH 当前语言显示。
+- 一键登录进行中，设置页会显示登录提示和「取消登录」按钮，并暂时禁用手动保存、清除和刷新，避免操作冲突。
+
+## 环境要求
+
+- DeepSeek Harness，需要支持插件管理页面。
+- 蚂蚁数科 MaaS 控制台账号，能登录 `maas.antdigital.com`。只有 API Key、不能登录控制台的情况下无法使用本插件。
+- 一键登录需要本机安装 Microsoft Edge 或 Google Chrome。
+- 手动粘贴 Cookie 可以使用任意浏览器。
+- 如果要看到输入框积分胶囊，需要自行在 DSH 中配置 provider id 为 `antdigital` 的模型接入。本插件不负责配置模型 API Key。
+- DSH 主机（Host）和你的浏览器都需要能访问 `maas.antdigital.com`。
+- 已在 Windows 上使用 DSH Desktop 0.2.2-rc.5 验证。macOS/Linux 的界面和 Host 逻辑已实现，一键登录的浏览器路径和本地调试接口未实测；一键登录不可用时请改用手动 Cookie。
 
 ## 安装
 
-需要带插件管理器的 DeepSeek Harness Desktop。
+### 从 GitHub Release 安装（推荐）
 
-### 方式一：本地目录（推荐，无需 git / npm）
+1. 打开 <https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>，下载最新版本的 `dsh-antdigital-credits-<版本>-source.zip`。
+2. 解压 ZIP，得到 `dsh-antdigital-credits` 文件夹（这里面直接有 `package.json`）。
+3. 在 DSH 中打开 **插件（Plugins）** 页面，点击 **添加插件（Add plugin）**。
+4. 选择或填写解压后的 `dsh-antdigital-credits` 文件夹路径。
+5. 确认插件出现在插件列表中并已启用。如果设置页暂时看不到插件，刷新 DSH 页面或重启 DSH。
+6. 打开 **设置 → 蚂蚁数科 MaaS**。
 
-1. 下载本仓库 ZIP（GitHub 页面 Code → Download ZIP）并解压，或 `git clone`。
-2. 打开 DSH 的 **插件** 页面，点 **添加插件**。
-3. 填入解压后包含 `package.json` 的那个文件夹的绝对路径（例如 `C:\plugins\dsh-antdigital-credits`）。
-4. 在插件列表中确认该插件已启用。
+### 从源码安装
 
-### 方式二：npm（发布后）
+1. `git clone https://github.com/LxxfyHcc/dsh-antdigital-credits.git`
+2. 在 DSH 插件页选择该文件夹作为本地插件目录并启用。
+3. 后续修改文件后，通常需要在插件页停用再启用插件来加载新代码；界面没有更新时按 Ctrl+R 刷新 DSH 页面。
 
-发布到 npm 后，在 **添加插件** 里填 `dsh-antdigital-credits` 即可。仓库里打包好的 `dsh-antdigital-credits-<版本>.tgz` 也可以作为 `file:` 依赖手动安装。
+### npm 方式
 
-> 直接用 `github:用户名/仓库` 规格安装需要本机有 git；上面的 ZIP + 本地目录方式不需要。
+这个插件目前**还没有发布到 npm**。发布后可以在「添加插件」中直接填写 `dsh-antdigital-credits`。
 
-## 使用
+release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，适合发布到 npm 或作为高级用户的 `file:` 依赖手动安装；普通用户使用源码 ZIP 即可。
 
-### 一键登录
+### 更新插件
 
-1. 打开 DSH：设置 → 蚂蚁数科 MaaS → 一键登录。
-2. 在弹出的 Edge/Chrome 窗口中登录控制台。
-3. 插件检测到登录成功后会自动保存 Cookie 并关闭窗口。
+1. 下载新版本的 ZIP，解压后放到原插件目录或新目录。
+2. 如果替换了同一个目录，在插件页停用再启用插件。
+3. 按 Ctrl+R 刷新 DSH 页面；如果 Host 代码有变化且界面仍未更新，重启 DSH。
+4. 更新前如果担心 Cookie 失效，先记下当前 Cookie，或更新后重新一键登录。
 
-登录窗口使用插件专用的浏览器配置（Windows 位于 `%LOCALAPPDATA%\dsh-antdigital-credits\browser-profile`），登录态会保留，下次通常无需重新登录，直到控制台会话过期。点击「清除 Cookie」会同时删除这份浏览器数据。若本机没有 Edge/Chrome 或窗口启动失败，请改用手动粘贴。
+## 快速开始
 
-### 手动粘贴
+1. 安装并启用插件。
+2. 打开 **设置 → 蚂蚁数科 MaaS**。
+3. 点击 **一键登录**，在弹出的 Edge/Chrome 窗口中登录蚂蚁数科控制台。
+4. 登录成功后，设置页会显示剩余额度、到期时间和余额。
+5. 回到对话，选择 provider 为 `antdigital` 的模型，输入框旁会出现积分胶囊。
 
-1. 浏览器登录 <https://maas.antdigital.com>。
-2. 打开 DevTools → Network，任选一条 `maas.antdigital.com` 的请求，右键 → 复制 → 「复制请求标头」或「复制为 cURL (bash)」；只复制 Cookie 请求头的值也可以。
-3. 回到 DSH：设置 → 蚂蚁数科 MaaS → 粘贴 → 保存 Cookie。
-4. 保存后设置页和对话输入框旁会显示剩余 Credits。
+如果不想使用一键登录，按下文的「手动粘贴 Cookie」操作即可。
 
-Cookie 保存在本机凭据库（`ANTDIGITAL_CONSOLE_COOKIE`），只由 Host 发送给 `maas.antdigital.com`，不会回传给浏览器。控制台登录态过期后，页面会提示 Cookie 无效，重新登录再保存即可。
+## 使用详解
 
-## 说明与限制
+### 打开设置页
 
-- 一键登录依赖 Edge/Chrome 的本地调试接口，只读取 `antdigital.com` 的 Cookie。
-- 读取的是控制台网页接口，接口可能随时变动。
-- 不查询用量历史或单个 API Key 的消耗。
-- 与蚂蚁数科官方无关，请自行评估账号风险。
+在 DSH 左侧（或顶部的设置入口）打开 **设置**，左侧分组中可以看到 **蚂蚁数科 MaaS**，图标和标题是「蚂蚁数科 MaaS 积分」。
 
-## 开发 / 打包
+如果看不到这个分组：
 
-```powershell
-# 在仓库目录
-pnpm pack
+- 确认插件已在「插件」页面启用；
+- 按 Ctrl+R 刷新 DSH 页面；
+- 还不行时重启 DSH。
+
+### 一键登录的完整流程
+
+1. 在设置页的「一键登录」卡片中点击 **一键登录**。
+2. 按钮会短暂显示「正在打开登录窗口…」，随后插件启动 Edge 或 Chrome。
+3. 浏览器打开 `https://maas.antdigital.com/console`，通常会自动跳转到蚂蚁数科统一登录页（域名可能包含 `cloudauth.cloud.alipay.com`）。
+4. 你可以使用账号密码、短信验证、支付宝扫码等方式登录。
+5. 登录成功并回到 `maas.antdigital.com` 控制台后，插件会在后台检查控制台 Cookie：
+   - 检查到有效账号后，自动保存 Cookie；
+   - 页面显示「登录成功，Cookie 已自动保存。」；
+   - 登录窗口会自动关闭。
+6. 设置页的额度卡片和输入框胶囊会随即刷新。
+
+等待登录期间：
+
+- 登录卡片会显示「请在弹出的浏览器窗口中登录蚂蚁数科控制台。登录成功后会自动保存 Cookie 并关闭窗口。」；
+- 按钮变为 **取消登录**；
+- 设置页的手动保存、清除和刷新按钮会暂时不可用。
+
+第一次登录：
+
+- 一键登录使用的是插件独立浏览器配置，**不会复用你日常浏览器的登录态**。
+- 即使你平时在 Edge/Chrome 里已经登录过蚂蚁数科，第一次点一键登录仍然需要在弹出的窗口里再登录一次。
+- 登陆成功后，这个独立浏览器会保留登录态；下次点击一键登录时通常会自动识别并快速关闭窗口，直到控制台会话过期。
+
+取消与超时：
+
+- 点「取消登录」会结束本次登录流程并关闭登录窗口，不会删除之前保存的 Cookie。
+- 关闭登录窗口也会结束本次登录；设置页会提示登录未完成。
+- 等待超过 10 分钟后，插件会结束本次登录并关闭窗口。
+
+登录窗口的浏览器配置目录：
+
+- Windows：`%LOCALAPPDATA%\dsh-antdigital-credits\browser-profile`
+- macOS：`~/Library/Application Support/dsh-antdigital-credits/browser-profile`
+- Linux：`${XDG_CONFIG_HOME:-~/.config}/dsh-antdigital-credits/browser-profile`
+
+这个目录里保存的是蚂蚁数科控制台的浏览器登录态，作用类似普通浏览器保存的 Cookie。点击设置页的 **清除 Cookie** 会同时清理已保存的 Cookie 和这个登录窗口的浏览器数据。
+
+如果找不到 Edge/Chrome、浏览器无法启动、或登录窗口没有弹出：
+
+- 确认本机已安装 Microsoft Edge 或 Google Chrome；
+- 关闭可能残留的插件登录窗口，再试一次；
+- 仍然不行时，改用「手动粘贴 Cookie」。
+
+### 手动粘贴 Cookie
+
+1. 在浏览器里登录 `https://maas.antdigital.com`，打开控制台（能看到额度、用量或 API Key 页面）。
+2. 按 F12（或右键 → 检查）打开开发者工具，切换到 **Network（网络）**。
+3. 刷新页面，或在控制台里点一下会发起请求的页面。
+4. 在请求列表中选择任意一条 Host 为 `maas.antdigital.com` 的请求（例如账号信息、余额、额度相关的请求）。 
+5. 右键该请求，选择 **复制（Copy）** → **复制请求标头（Copy request headers）**，或者 **复制为 cURL (bash)**。
+6. 回到 DSH 的 **设置 → 蚂蚁数科 MaaS**，把复制的内容整个粘贴到「控制台 Cookie」文本框。
+7. 点击 **保存 Cookie**。插件会自动提取其中的 Cookie 行，请求控制台验证后保存。
+
+注意：
+
+- **不要**从开发者工具的 Cookie 详情表格里逐个复制。表格里的值可能被截断；请使用请求标头或 cURL。
+- 只复制 Cookie 值也可以，只要粘贴内容里包含 `name=value` 形式的 Cookie 即可。
+- 如果你在访问控制台时使用的是代理或特殊网络环境，确保 DSH 主机也能访问 `maas.antdigital.com`。
+- 保存时插件会请求 `userInfo` 校验；如果提示「Cookie 无效或已过期」，重新登录控制台后再复制一次。
+- 保存新的 Cookie 会替换之前保存的 Cookie。
+- 现在已保存 Cookie 时，输入框会显示提示；点「清除 Cookie」可清除本机保存的 Cookie 和登录窗口的浏览器数据。
+
+### 设置页各字段说明
+
+- **剩余 / 总量**：Token Plan 剩余 Credits / 总 Credits。数字可能带小数，页面会保留两位小数显示。
+- **已用**：已消耗 Credits；控制台返回百分比时同时显示百分比。
+- **最早到期**：当前生效套餐中最早的到期时间。插件优先使用套餐明细中剩余额度大于 0 的套餐的到期时间；没有明细时使用控制台返回的最近到期天数推算。
+- **按量余额**：按量付费余额。控制台没有返回该数据时不显示这一行。
+- **套餐**：当前生效套餐的名称；认不到名称时显示默认的 `Token Plan for Agent`。
+- **更新于**：最近一次成功读取的本地时间。
+- **刷新**：立即重新读取；等待一键登录期间不可用。
+- **控制台 Cookie**：手动粘贴区域；已保存 Cookie 时占位文字会变化。
+- **保存 Cookie**：校验并保存手动粘贴的内容。
+- **清除 Cookie**：删除本机保存的 Cookie，同时删除一键登录浏览器的配置目录。
+- **一键登录**：启动独立浏览器窗口登录；等待期间显示「取消登录」。
+
+读取失败时，设置页会用文字说明错误，常见的包括：
+
+- `Cookie 无效或已过期`：登录态失效，重新登录或粘贴新的 Cookie；
+- `无法连接蚂蚁数科控制台`：DSH 主机网络无法访问控制台；
+- `控制台返回 HTTP ...`：控制台返回了非成功状态；
+- `控制台账号信息中没有 tenantId`：当前账号没有可用的 MaaS 租户信息；
+- `控制台额度接口返回格式异常`：控制台接口返回结构发生变化。
+
+### 输入框积分胶囊
+
+- 只会在模型选择器当前 provider 为 `antdigital` 时显示。
+- 显示格式：`积分 <剩余> · 到期 <YYYY-MM-DD>`；没有到期信息时只显示 `积分 <剩余>`。
+- 鼠标悬停时，标题中会显示剩余/总量、已用、最早到期完整时间与相对天数、套餐、按量余额和更新时间。
+- 未配置 Cookie 时显示 `积分 未配置`；读取失败时显示 `积分 读取失败`。
+- 如果模型选择器切换到了其他 provider，胶囊会消失；这并不是插件错误。
+- 如果看不到胶囊，请确认：
+  1. 当前选中的模型属于 `antdigital` provider；
+  2. 插件已启用；
+  3. 已在设置页保存 Cookie 或完成一键登录；
+  4. 设置页没有报错。
+- 要看到 provider 为 `antdigital` 的模型，需要你在 DSH 的模型/Provider 设置中接入蚂蚁数科 MaaS 的模型。本插件不会替你配置或校验 API Key。
+
+## 数据来源与刷新
+
+插件通过蚂蚁数科控制台的网页接口读取额度，不使用 API Key 查询：
+
+```text
+GET https://maas.antdigital.com/onexapi/common/spi/userInfo
+GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/credit/plan/overview
+GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/credit/plan/packages
+GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 ```
 
-## English
+- `userInfo` 用来确认登录态并获取 `tenantId`。
+- `credit/plan/overview` 提供总额、已用和剩余 Credits。
+- `credit/plan/packages` 提供套餐明细和到期时间（可选）。
+- `balance` 提供按量付费余额（可选）。
+- 这些是控制台内部使用的接口，官方没有承诺其稳定性；蚂蚁数科调整接口后，插件可能需要更新。
+- 插件不查询用量历史、不查询单个 API Key 的消耗，也不提供账单明细。
+- Cookie 随控制台登录态过期；过期后需要重新一键登录或重新粘贴 Cookie。
 
-A DeepSeek Harness plugin that shows AntDigital MaaS Token Plan credits and pay-as-you-go balance inside DSH. Install it with **Plugins → Add plugin** using the absolute path of the extracted folder (the one containing `package.json`), or the npm name after publishing.
+## 隐私与安全
 
-In **Settings → AntDigital MaaS**, use **One-click login** to sign in through a dedicated Edge/Chrome window; the plugin captures and saves the console Cookie automatically and closes the window. Pasting the console Cookie (or a full "Copy request headers" block / cURL command) also works. The composer pill shows the remaining credits and the earliest expiry date; hover it for used credits, the plan, the pay-as-you-go balance and the update time. The Cookie is validated against the console, stored in the local credential store, and sent only to `maas.antdigital.com`. The login window's browser data is stored locally and removed by Clear Cookie. The console endpoints are private and may change.
+- Cookie 保存在 DSH 的本机凭据库，条目名为 `ANTDIGITAL_CONSOLE_COOKIE`。
+- Cookie 只由插件的 Host 发送给 `maas.antdigital.com`，不会返回给 DSH 浏览器前端，也不会被本插件发送到其他网站。
+- 一键登录的浏览器配置保存在本机用户目录，包含控制台登录态；点击「清除 Cookie」会删除它。这个目录的作用和普通浏览器记住网站登录类似，请像保护浏览器账号一样保护它。
+- 一键登录期间，插件会通过本机回环地址（`127.0.0.1`）上的临时调试端口读取浏览器 Cookie；登录窗口关闭后会停止。插件只读取 `maas.antdigital.com` 和 `.antdigital.com` 的控制台 Cookie，不会保存其他域名的 SSO Cookie。
+- 插件不会读取或保存你的控制台密码；登录、短信验证、扫码都由浏览器页面处理。
+- 插件不会收集或上传遥测数据。
+- 本插件与蚂蚁数科官方无关；使用控制台接口带来的账号和合规风险请自行评估。
+- 本插件不会读取、修改或上传你配置在 DSH 中的模型 API Key。
+
+卸载或清理时：
+
+- 建议先在设置页点击「清除 Cookie」，再停用或移除插件。
+- 如果已经移除插件，本机凭据库中的 `ANTDIGITAL_CONSOLE_COOKIE` 和上面的浏览器配置目录可能仍然存在；重新安装插件后可以点击「清除 Cookie」，也可以手动删除该浏览器配置目录。
+- 清除 Cookie 只会清除本机插件保存的 Cookie 和专用浏览器配置，不会退出你在其他浏览器或设备上的控制台登录。
+
+## 常见问题与排查
+
+**看不到「蚂蚁数科 MaaS」设置分组**
+
+- 确认插件在「插件」页面已启用；
+- 按 Ctrl+R 刷新 DSH；
+- 重启 DSH 后再检查；
+- 确认安装的文件夹里直接有 `package.json`。
+
+**看不到「一键登录」卡片，或界面样式是旧版本**
+
+- 按 Ctrl+R 刷新 DSH 页面；
+- 在插件页停用再启用插件；
+- 如果之前安装过旧版本，确认插件目录里的 `package.json` 版本是 `1.2.3`（或更新的版本）。
+
+**点了一键登录，但没有浏览器窗口出现**
+
+- 确认本机安装了 Edge 或 Chrome；
+- 检查是否有上次遗留的插件登录窗口没有关闭；关闭后重试；
+- 在设置页点「取消登录」，再重新点「一键登录」；
+- 仍然无法启动时，改用手动粘贴 Cookie。
+
+**浏览器打开了，但没有自动跳转登录页**
+
+- 检查网络是否能访问 `maas.antdigital.com`；
+- 刷新浏览器窗口；
+- 直接访问 `https://maas.antdigital.com/console`；
+- 或者取消登录后改用手动 Cookie。
+
+**登录完成了，但窗口一直不关闭 / 没有提示登录成功**
+
+- 确认你已经登录成功，并且页面回到了 `maas.antdigital.com` 控制台；
+- 等待几秒，让插件检查 Cookie；
+- 如果登录页在循环跳转，尝试重新登录或换用支付宝/短信方式；
+- 点「取消登录」后再次一键登录；
+- 也可以直接使用手动粘贴 Cookie。
+
+**提示「Cookie 无效或已过期」或「控制台登录态已失效」**
+
+- 控制台会话已过期，重新一键登录；
+- 或重新登录浏览器中的控制台，复制新的 Cookie；
+- 保存 Cookie 前确认复制的是最新的请求内容。
+
+**提示「未找到 Microsoft Edge 或 Google Chrome」/「无法启动登录浏览器」**
+
+- 安装 Edge 或 Chrome；
+- 确认浏览器没有被企业策略禁止远程调试；
+- 关闭残留的插件登录窗口后重试；
+- 或改用手动粘贴 Cookie。
+
+**提示「无法连接蚂蚁数科控制台」**
+
+- 确认 DSH 主机（运行 DSH 的电脑）能访问 `https://maas.antdigital.com`；
+- 检查代理、VPN、防火墙或 DNS；
+- 在浏览器里能打开控制台，不代表 DSH 的 Host 进程也一定能访问，请同时检查；
+- 稍后重试。
+
+**提示「控制台账号信息中没有 tenantId」**
+
+- 确认你登录的是正确的蚂蚁数科 MaaS 账号；
+- 打开控制台确认账号已经开通 MaaS / Token Plan；
+- 如果控制台本身没有可用的租户信息，请联系蚂蚁数科侧确认账号状态。
+
+**提示「控制台额度接口返回格式异常」**
+
+- 控制台接口可能发生变化；
+- 先尝试刷新；如果持续出现，请查看仓库是否有新版本，或在 Issue 中反馈。
+
+**手动粘贴的 Cookie 保存不了**
+
+- 不要从 Cookie 详情表格复制（可能被截断），请使用请求标头或 cURL；
+- 确认请求的 Host 是 `maas.antdigital.com`；
+- 刷新控制台后重新复制；
+- 如果登录态已过期，先重新登录；
+- 如果是「格式无效」，确认粘贴内容里有 `name=value` 形式的 Cookie。
+
+**输入框没有积分胶囊**
+
+- 确认模型选择器的 provider 是 `antdigital`（大小写和拼写都要一致）；
+- 在设置页确认 Cookie 已配置且没有错误；
+- 在插件页确认插件已启用；
+- 按 Ctrl+R 刷新 DSH；如果仍不行，切换到其他 provider 再切回来，或重启 DSH；
+- 如果 provider 不是 `antdigital`，胶囊不会显示，这是预期行为。
+
+**积分胶囊显示的是旧数据**
+
+- 等待最多 5 分钟自动刷新；
+- 在设置页点「刷新」；
+- 刚完成一键登录或保存 Cookie 后，插件会自动刷新；
+- 如果数据一直不更新，查看设置页的错误提示。
+
+**清除 Cookie 会退出我其他浏览器里的登录吗？**
+
+- 不会。清除 Cookie 只删除本机 DSH 保存的 Cookie 和插件专用浏览器配置；你日常使用的浏览器登录状态不受影响。
+
+**切换蚂蚁数科账号**
+
+- 在设置页点「清除 Cookie」，然后重新一键登录或手动粘贴新账号的 Cookie。同一时间只会保存一个账号的 Cookie。
+
+## 卸载
+
+1. 打开设置 → 蚂蚁数科 MaaS → 点击「清除 Cookie」，清除本机 Cookie 和插件专用浏览器配置。
+2. 在 DSH 插件页停用或移除插件。
+3. 如果已经提前移除了插件，可以重新安装后清除 Cookie，或手动删除上面的 `browser-profile` 目录；本机凭据库中的 `ANTDIGITAL_CONSOLE_COOKIE` 也建议清理。
+4. 本插件不会删除或修改你为模型配置的 provider 和 API Key。
+
+## 限制与已知问题
+
+- 本插件不是蚂蚁数科官方产品，读取的是控制台内部接口；接口变化可能导致插件失效。
+- 插件只读取 Token Plan Credits、到期信息、套餐和按量余额；不提供用量历史、按 Key 消耗、账单明细或通知。
+- 不支持离线使用；DSH Host 必须能访问 `maas.antdigital.com`。
+- 控制台 Cookie 会过期；过期后需要重新登录，不会自动绕过 SSO 或短信验证。
+- 同一时间只支持一个蚂蚁数科账号的 Cookie。
+- 一键登录依赖本机 Edge/Chrome 及其本地调试接口；在禁用远程调试的环境中可能无法启动。此时请使用手动粘贴。
+- 一键登录不会复用你日常 Edge/Chrome 的登录态；独立浏览器配置第一次需要单独登录。
+- 输入框胶囊只对 provider 为 `antdigital` 的模型显示；其他 provider 不显示。
+- 最早到期日期来自控制台数据，控制台没有返回时可能只显示剩余 Credits。
+- 已在 Windows 上验证；macOS/Linux 的一键登录未实测。
+- 不同 DSH 版本可能调整插件 API；如升级 DSH 后异常，请查看新版本插件或反馈。
+- 登录窗口或插件异常的排查请先查看「常见问题与排查」；仍无法解决时在仓库 Issue 中附上 DSH 版本、插件版本和错误提示（请勿附带完整 Cookie）。
+
+## 开发与打包
+
+- 本插件是纯 ESM JavaScript，没有运行时 npm 依赖，也不需要构建步骤。
+- `index.js`：Host 端插件，注册 `/plugins/dsh-antdigital-credits/` 下的接口，负责控制台请求、凭据存储和一键登录浏览器流程。
+- `client.js`：Web 端界面，注册设置页和输入框胶囊。
+- `locale/zh.json`、`locale/en.json`：插件详情页元数据和界面语言资源。
+- `cordis.patch.yml`：把插件注册到 DSH 的 Loader patch。
+- `icon.svg`：插件图标。
+- `package.json`：插件清单、导出项、打包文件列表和版本号。
+- 打包：在插件目录执行 `pnpm pack`，会生成 `dsh-antdigital-credits-<版本>.tgz`；发布用的源码 ZIP 可用 `git archive` 生成。
+- 已验证环境：Windows、DSH Desktop 0.2.2-rc.5。一键登录使用 Node 自带的 WebSocket 连接 Edge/Chrome 的 DevTools 调试端口。
+- 修改插件的 Host 代码后，可能需要重启 DSH；仅修改客户端界面时，刷新页面或切换插件通常即可。
+
+## 版本记录
+
+- **1.2.3**：补充详细使用说明（功能、安装、一键登录、手动 Cookie、设置页、输入框胶囊、隐私、排查和限制）；功能与 1.2.2 相同。
+- **1.2.2**：添加 MIT 许可证。
+- **1.2.1**：输入框胶囊显示最早到期日期，悬停显示更详细的额度信息。
+- **1.2.0**：新增一键登录（独立 Edge/Chrome 窗口，自动获取并保存 Cookie）。
+- **1.1.0**：支持粘贴整段「复制请求标头」或 cURL 内容，自动提取 Cookie。
+- **1.0.0**：初版，支持设置页额度和输入框积分胶囊。
 
 ## License
 
-[MIT](LICENSE) © 2026 LxxfyHcc
+[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE) © 2026 LxxfyHcc
+
+## English
+
+A DeepSeek Harness (DSH) plugin that shows the AntDigital MaaS Token Plan credits, earliest expiry date and pay-as-you-go balance of your console account.
+
+- Repository: <https://github.com/LxxfyHcc/dsh-antdigital-credits>
+- Releases: <https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
+- License: MIT
+- Current version: 1.2.3
+
+The plugin only reads and displays console data. It does **not** provide model APIs or configure the `antdigital` provider. The composer credit pill appears only when the selected model's provider is `antdigital`.
+
+### Features
+
+- **One-click login**: opens a dedicated Edge/Chrome window at `https://maas.antdigital.com/console`, lets you sign in through the AntDigital SSO page, then captures only the console cookies, verifies the session, stores the Cookie in the local DSH credential store and closes the window. The dedicated browser profile remembers the sign-in for later logins, so a fresh sign-in is usually needed only after the console session expires. A cancel button and a 10-minute timeout are provided; cancelling does not change the saved Cookie.
+- **Manual Cookie paste**: accepts a bare Cookie value, a `Cookie: ...` line, a whole "Copy request headers" block, a cURL command, or a PowerShell-style `"cookie" = "..."` snippet. The plugin extracts the Cookie, validates it against the console, then saves it.
+- **Settings page**: shows remaining/total Credits, used Credits and percentage when available, the earliest expiry, pay-as-you-go balance when available, the active plan and the last update time. A manual Refresh button is provided and the page refreshes automatically every five minutes.
+- **Composer pill**: when the selected provider is `antdigital`, a pill next to the model picker shows `Credits <remaining> · expires <YYYY-MM-DD>`. Hovering it shows remaining/total, used Credits and percentage, the full earliest-expiry time plus relative days, the plan, the balance and the update time. Without a Cookie it shows "Credits not configured"; on an error it shows "Credits unavailable". It is hidden for other providers.
+- **Languages**: Chinese and English.
+
+### Requirements
+
+- DeepSeek Harness with the plugin manager.
+- An AntDigital MaaS console account that can sign in to `maas.antdigital.com`. An API key alone is not enough for this plugin.
+- Microsoft Edge or Google Chrome for one-click login; manual Cookie paste works with any browser.
+- For the composer pill, configure a DSH model provider whose provider id is exactly `antdigital`. This plugin does not configure model providers or API keys.
+- Both the DSH Host and your browser must be able to reach `maas.antdigital.com`.
+- Verified on Windows with DSH Desktop 0.2.2-rc.5. The macOS/Linux one-click browser path is implemented but not tested; use manual Cookie paste if one-click login fails.
+
+### Install
+
+1. Download the latest `dsh-antdigital-credits-<version>-source.zip` from the Releases page and extract it. The folder contains `package.json` at its root.
+2. In DSH, open **Plugins** and choose **Add plugin**.
+3. Select the extracted `dsh-antdigital-credits` folder (or paste its absolute path).
+4. Confirm the plugin is enabled. Refresh DSH if the settings section does not appear.
+5. Open **Settings → AntDigital MaaS**.
+
+### Quick start
+
+1. Open **Settings → AntDigital MaaS**.
+2. Click **One-click login**, sign in to the AntDigital console in the browser window that opens, and wait for the success message.
+3. Select a model whose provider is `antdigital`; the credit pill appears next to the model picker.
+
+Alternatively, use manual Cookie paste:
+
+1. Sign in to `https://maas.antdigital.com` in a browser and open the console.
+2. Open DevTools → Network, select a request whose host is `maas.antdigital.com`, right-click → Copy → **Copy request headers** (or **Copy as cURL (bash)**).
+3. Paste the whole content into **Console Cookie** in the plugin settings and click **Save Cookie**.
+4. Do not copy from the Cookie details table, where values may be truncated.
+
+### Data source and privacy
+
+The plugin reads the console web endpoints `/onexapi/common/spi/userInfo`, `/api/v1/tenants/<tenantId>/credit/plan/overview`, `/credit/plan/packages` and `/balance`. These are private console APIs and may change.
+
+The Cookie is stored in the local DSH credential store under `ANTDIGITAL_CONSOLE_COOKIE`, sent only to `maas.antdigital.com`, and is never returned to the DSH browser frontend. During one-click login the plugin reads console cookies through a temporary localhost DevTools port, captures only `maas.antdigital.com` / `.antdigital.com` cookies, does not read or store your password, and closes the login window after success, cancellation or timeout. The dedicated browser profile is kept locally (Windows: `%LOCALAPPDATA%\dsh-antdigital-credits\browser-profile`); **Clear Cookie** also removes it. The plugin collects no telemetry and does not touch your model API keys. It is not affiliated with AntDigital.
+
+### Troubleshooting
+
+- **No settings section**: enable the plugin, press Ctrl+R in DSH, or restart DSH.
+- **One-click login does not open a browser**: make sure Edge or Chrome is installed and no previous login window is still running; otherwise use manual Cookie paste.
+- **One-click login never finishes**: confirm you returned to `maas.antdigital.com` after signing in; wait a few seconds; cancel and retry; manual Cookie paste is a fallback.
+- **Cookie invalid / session expired**: sign in again or paste a fresh Cookie.
+- **No composer pill**: the selected provider must be exactly `antdigital`; the plugin must be enabled; a Cookie must be saved; refresh DSH if the UI is stale.
+- **Old data**: wait for the five-minute refresh or click Refresh in the settings page.
+- **No `tenantId`**: confirm the account has MaaS/Token Plan access in the console.
+- **Console response format changed**: the private endpoints may have changed; check for a newer plugin release and report the issue.
+- **Uninstall**: click Clear Cookie first, then disable/remove the plugin. If you removed the plugin before clearing, the credential and `browser-profile` directory may remain locally.
+
+### Limitations
+
+- Not an official AntDigital product; private endpoints may break.
+- No usage history, per-key consumption, billing details, notifications or alerts.
+- Requires network access from the DSH Host; cannot work offline.
+- One console account at a time.
+- One-click login requires a local Edge/Chrome with remote debugging available; it cannot bypass SSO, SMS or QR verification.
+- The composer pill is shown only for provider `antdigital`.
+- Earliest expiry comes from console data and may be absent.
+- Verified on Windows only; macOS/Linux one-click login is untested.
+- DSH API changes in future versions may require plugin updates.
+
+For more detail, see the Chinese sections above.
