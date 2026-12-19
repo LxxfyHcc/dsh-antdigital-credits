@@ -64,3 +64,7 @@ pnpm pack
 A DeepSeek Harness plugin that shows AntDigital MaaS Token Plan credits and pay-as-you-go balance inside DSH. Install it with **Plugins → Add plugin** using the absolute path of the extracted folder (the one containing `package.json`), or the npm name after publishing.
 
 In **Settings → AntDigital MaaS**, use **One-click login** to sign in through a dedicated Edge/Chrome window; the plugin captures and saves the console Cookie automatically and closes the window. Pasting the console Cookie (or a full "Copy request headers" block / cURL command) also works. The composer pill shows the remaining credits and the earliest expiry date; hover it for used credits, the plan, the pay-as-you-go balance and the update time. The Cookie is validated against the console, stored in the local credential store, and sent only to `maas.antdigital.com`. The login window's browser data is stored locally and removed by Clear Cookie. The console endpoints are private and may change.
+
+## License
+
+[MIT](LICENSE) © 2026 LxxfyHcc
