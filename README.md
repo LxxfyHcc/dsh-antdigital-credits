@@ -6,7 +6,7 @@
 - 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
 - 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
-- 当前版本：1.2.3
+- 当前版本：1.2.4
 
 > 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
@@ -94,9 +94,23 @@
 - 蚂蚁数科 MaaS 控制台账号，能登录 `maas.antdigital.com`。只有 API Key、不能登录控制台的情况下无法使用本插件。
 - 一键登录需要本机安装 Microsoft Edge 或 Google Chrome。
 - 手动粘贴 Cookie 可以使用任意浏览器。
-- 如果要看到输入框积分胶囊，需要自行在 DSH 中配置 provider id 为 `antdigital` 的模型接入。本插件不负责配置模型 API Key。
+- 如果要看到输入框积分胶囊，需要自行在 DSH 中配置 provider id 为 `antdigital` 的模型接入。配置步骤见下文「配置 DSH 的 antdigital 模型」。本插件不负责配置模型 API Key。
 - DSH 主机（Host）和你的浏览器都需要能访问 `maas.antdigital.com`。
 - 已在 Windows 上使用 DSH Desktop 0.2.2-rc.5 验证。macOS/Linux 的界面和 Host 逻辑已实现，一键登录的浏览器路径和本地调试接口未实测；一键登录不可用时请改用手动 Cookie。
+
+## 新用户注册与领取积分
+
+已有蚂蚁数科 MaaS 账号的用户可以跳过本节。
+
+1. 打开 <https://maas.antdigital.com/>，点击登录/注册。
+2. 按页面提示完成注册并登录（登录方式以页面提供的为准，例如账号密码、短信或支付宝扫码）。
+3. 进入 **套餐 / Pricing** 页面（<https://maas.antdigital.com/pricing>），领取新用户免费版额度。当前页面显示新用户可领 1,000 Credits，新客限 1 次；具体额度和活动规则以控制台当前页面为准。
+4. 在控制台的 **API Key**（或 API 密钥 / 密钥管理）页面创建一个 API Key，复制并妥善保存。
+   - 这个 API Key 用于 DSH 调用蚂蚁数科模型。
+   - 插件显示积分还需要登录控制台（一键登录或手动粘贴 Cookie）；API Key 不能代替控制台登录 Cookie。
+5. 如果控制台页面提示需要完成实名认证、邀请活动或其他步骤，按页面提示操作。
+
+> 新用户免费额度属于蚂蚁数科的活动，可能会调整或结束；请以控制台当前页面为准。
 
 ## 安装
 
@@ -128,13 +142,42 @@ release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，�
 3. 按 Ctrl+R 刷新 DSH 页面；如果 Host 代码有变化且界面仍未更新，重启 DSH。
 4. 更新前如果担心 Cookie 失效，先记下当前 Cookie，或更新后重新一键登录。
 
+## 配置 DSH 的 antdigital 模型
+
+这一步是为了让对话能用上蚂蚁数科的模型，并让输入框积分胶囊出现。插件本身不修改模型设置；以下操作在 DSH 自带的「模型」页面里完成。如果你已经配置了 provider id 为 `antdigital` 的模型，可以跳过本节。
+
+1. 在 DSH 中打开 **设置 → 模型（Models）**。
+2. 点击 **添加模型提供商（Add model provider）**。
+3. 在「添加方式」中选择 **自定义模型 API（Custom model API）**。
+4. 填写提供商信息：
+   - **Provider ID**：`antdigital`。这个 ID 必须完全一致（小写、无空格），插件只识别 `antdigital` 这个 provider id。
+   - **显示名称**：可填 `蚂蚁数科 MaaS` 或任意名称。
+   - **API 协议**：选择 **OpenAI Chat Completions**。
+   - **API 地址（Base URL）**：`https://maas-api.antdigital.com/v1`
+   - **API 密钥**：粘贴你在蚂蚁数科 MaaS 控制台创建的 API Key。
+5. 在 **模型目录** 中点击 **添加模型**，填写模型 ID。常用的模型 ID 有：
+   - `deepseek-v4.1-flash-1214`
+   - `glm-5.3-flash`
+   - `minimax-m4`
+   - `glm-5.4`
+
+   模型 ID 必须与控制台模型列表中的 ID 完全一致，以控制台实际显示为准。多个模型可以逐个添加。
+   - 也可以尝试点击 **获取可用模型**，让 DSH 从该 API 拉取模型列表；如果拉取不到，请手动添加。
+6. 点击 **保存**。
+7. 回到对话页面，在模型选择器中选择 provider 为 `antdigital` 的模型。
+8. 如果胶囊没有立即出现，按 Ctrl+R 刷新 DSH，或把模型切换到其他 provider 再切回来。
+
+> API 密钥用于模型调用，插件读取积分使用的是控制台登录 Cookie。两者不是同一个东西，都需要配置。
+
 ## 快速开始
 
-1. 安装并启用插件。
-2. 打开 **设置 → 蚂蚁数科 MaaS**。
-3. 点击 **一键登录**，在弹出的 Edge/Chrome 窗口中登录蚂蚁数科控制台。
-4. 登录成功后，设置页会显示剩余额度、到期时间和余额。
-5. 回到对话，选择 provider 为 `antdigital` 的模型，输入框旁会出现积分胶囊。
+已有蚂蚁数科 MaaS 账号、API Key 或 `antdigital` provider 的用户可以跳过对应步骤。
+
+1. 新用户先注册并领取免费积分、创建 API Key（见「新用户注册与领取积分」）。
+2. 安装并启用插件（见「安装」）。
+3. 在 DSH 的模型设置中配置 provider id 为 `antdigital` 的模型（见「配置 DSH 的 antdigital 模型」）。
+4. 打开 **设置 → 蚂蚁数科 MaaS**，点击 **一键登录**，在弹出的 Edge/Chrome 窗口中登录蚂蚁数科控制台。
+5. 登录成功后，设置页会显示剩余额度、到期时间和余额；回到对话，选择 provider 为 `antdigital` 的模型，输入框旁会出现积分胶囊。
 
 如果不想使用一键登录，按下文的「手动粘贴 Cookie」操作即可。
 
@@ -348,6 +391,14 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - 打开控制台确认账号已经开通 MaaS / Token Plan；
 - 如果控制台本身没有可用的租户信息，请联系蚂蚁数科侧确认账号状态。
 
+**对话时报 API 密钥无效 / 模型不存在 / 模型不允许访问**
+
+- 检查 Provider ID 是否完全等于 `antdigital`；
+- 检查 API 地址是否为 `https://maas-api.antdigital.com/v1`；
+- 检查 API Key 是否从蚂蚁数科控制台正确创建并粘贴；
+- 检查模型 ID 是否与控制台模型列表完全一致（区分大小写，注意不要把显示名称当成模型 ID）；
+- 修改后点「保存」，再回到对话重新选择模型。
+
 **提示「控制台额度接口返回格式异常」**
 
 - 控制台接口可能发生变化；
@@ -421,6 +472,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 版本记录
 
+- **1.2.4**：补充新用户注册领取积分和 DSH 的 `antdigital` 模型配置步骤，以及模型 API Key/模型 ID 的排查说明；功能与 1.2.3 相同。
 - **1.2.3**：补充详细使用说明（功能、安装、一键登录、手动 Cookie、设置页、输入框胶囊、隐私、排查和限制）；功能与 1.2.2 相同。
 - **1.2.2**：添加 MIT 许可证。
 - **1.2.1**：输入框胶囊显示最早到期日期，悬停显示更详细的额度信息。
@@ -439,7 +491,7 @@ A DeepSeek Harness (DSH) plugin that shows the AntDigital MaaS Token Plan credit
 - Repository: <https://github.com/LxxfyHcc/dsh-antdigital-credits>
 - Releases: <https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - License: MIT
-- Current version: 1.2.3
+- Current version: 1.2.4
 
 The plugin only reads and displays console data. It does **not** provide model APIs or configure the `antdigital` provider. The composer credit pill appears only when the selected model's provider is `antdigital`.
 
@@ -456,9 +508,23 @@ The plugin only reads and displays console data. It does **not** provide model A
 - DeepSeek Harness with the plugin manager.
 - An AntDigital MaaS console account that can sign in to `maas.antdigital.com`. An API key alone is not enough for this plugin.
 - Microsoft Edge or Google Chrome for one-click login; manual Cookie paste works with any browser.
-- For the composer pill, configure a DSH model provider whose provider id is exactly `antdigital`. This plugin does not configure model providers or API keys.
+- For the composer pill, configure a DSH model provider whose provider id is exactly `antdigital` (see "Configure the DSH antdigital provider" below). This plugin does not configure model providers or API keys.
 - Both the DSH Host and your browser must be able to reach `maas.antdigital.com`.
 - Verified on Windows with DSH Desktop 0.2.2-rc.5. The macOS/Linux one-click browser path is implemented but not tested; use manual Cookie paste if one-click login fails.
+
+### New user registration and free Credits
+
+Existing AntDigital MaaS users can skip this section.
+
+1. Open <https://maas.antdigital.com/> and sign up or sign in.
+2. Follow the page to complete registration and sign in (available methods include account/password, SMS or Alipay QR, as shown on the page).
+3. Open the **Plans / Pricing** page (<https://maas.antdigital.com/pricing>) and claim the new-user free plan. The current page shows 1,000 Credits for new customers, once; the amount and rules are subject to the current console page.
+4. Create an API Key on the console's **API Key** page, then copy and save it.
+   - The API Key is used by DSH to call AntDigital models.
+   - The plugin's credit display still needs a console sign-in (one-click login or manual Cookie). The API Key cannot replace the console login Cookie.
+5. If the console asks for identity verification, an invitation activity or another step, follow the page.
+
+> The new-user offer is an AntDigital promotion and may change or end. Check the current console page.
 
 ### Install
 
@@ -468,11 +534,35 @@ The plugin only reads and displays console data. It does **not** provide model A
 4. Confirm the plugin is enabled. Refresh DSH if the settings section does not appear.
 5. Open **Settings → AntDigital MaaS**.
 
+### Configure the DSH antdigital provider
+
+This step lets DSH chat with AntDigital models and makes the composer pill appear. The plugin does not change model settings; do this on DSH's own **Settings → Models** page. Skip it if you already have a provider with id `antdigital`.
+
+1. Open **Settings → Models**.
+2. Click **Add model provider**.
+3. Choose **Custom model API** under **How to add**.
+4. Fill in:
+   - **Provider ID**: `antdigital` (exactly; the plugin's composer pill only recognizes this provider id).
+   - **Display name**: `AntDigital MaaS` or any name.
+   - **API protocol**: **OpenAI Chat Completions**.
+   - **Base URL**: `https://maas-api.antdigital.com/v1`.
+   - **API key**: paste the API Key created in the AntDigital console.
+5. In the model catalog, click **Add model** and enter a model ID, such as `deepseek-v4.1-flash-1214`, `glm-5.3-flash`, `minimax-m4` or `glm-5.4`. Use the exact IDs shown in the console's model list.
+6. Click **Save**.
+7. Return to the conversation and select a model from provider `antdigital`.
+8. If the pill does not appear immediately, press Ctrl+R in DSH or switch to another provider and back.
+
+> The API key is for model calls; the plugin's credit display uses the console login Cookie. They are different and both are needed.
+
 ### Quick start
 
-1. Open **Settings → AntDigital MaaS**.
-2. Click **One-click login**, sign in to the AntDigital console in the browser window that opens, and wait for the success message.
-3. Select a model whose provider is `antdigital`; the credit pill appears next to the model picker.
+Existing AntDigital MaaS users, API Key owners and users with an `antdigital` provider can skip the corresponding steps.
+
+1. New users: register, claim the free Credits and create an API Key (see above).
+2. Install and enable the plugin.
+3. Configure a DSH provider with id `antdigital` (see above).
+4. Open **Settings → AntDigital MaaS**, click **One-click login**, and sign in to the AntDigital console in the browser window that opens.
+5. Select a model whose provider is `antdigital`; the credit pill appears next to the model picker.
 
 Alternatively, use manual Cookie paste:
 
@@ -496,6 +586,7 @@ The Cookie is stored in the local DSH credential store under `ANTDIGITAL_CONSOLE
 - **No composer pill**: the selected provider must be exactly `antdigital`; the plugin must be enabled; a Cookie must be saved; refresh DSH if the UI is stale.
 - **Old data**: wait for the five-minute refresh or click Refresh in the settings page.
 - **No `tenantId`**: confirm the account has MaaS/Token Plan access in the console.
+- **Chat reports an invalid API key, unknown model or disallowed model**: check that the Provider ID is exactly `antdigital`, the Base URL is `https://maas-api.antdigital.com/v1`, the API Key is the one from the AntDigital console, and the model ID exactly matches the console's model list (model IDs are case-sensitive; do not enter the display name as the model ID). Save and select the model again.
 - **Console response format changed**: the private endpoints may have changed; check for a newer plugin release and report the issue.
 - **Uninstall**: click Clear Cookie first, then disable/remove the plugin. If you removed the plugin before clearing, the credential and `browser-profile` directory may remain locally.
 
