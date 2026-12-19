@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "蚂蚁数科 MaaS 积分",
+    "description": "在 DeepSeek Harness 里显示蚂蚁数科 MaaS（maas.antdigital.com）控制台账号的 Token Plan 剩余 Credits 与按量付费余额。到「设置 → 蚂蚁数科 MaaS」点「一键登录」，在弹出的 Edge/Chrome 独立窗口中登录控制台后会自动保存 Cookie；也可以手动粘贴完整的控制台 Cookie 请求头。输入框模型选择器旁的胶囊会显示剩余 Credits 与最早到期日期（悬停可看已用、套餐、按量余额和更新时间），并与设置页一起每 5 分钟刷新；Cookie 随控制台登录态过期，过期后重新登录即可。Cookie 保存在本机凭据库，只发送给 maas.antdigital.com；一键登录窗口的浏览器数据也保存在本机，并随「清除 Cookie」一起删除。停用插件后，输入框胶囊和本页面都会消失。"
+  }
+}

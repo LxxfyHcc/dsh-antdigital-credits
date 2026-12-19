@@ -1,0 +1,943 @@
+/**
+ * Host half of dsh-antdigital-credits.
+ *
+ * Keeps the AntDigital MaaS console Cookie in the profile credential store
+ * (`ANTDIGITAL_CONSOLE_COOKIE`) and answers the plugin routes for the Client:
+ * `GET  /plugins/dsh-antdigital-credits/status` reads the Token Plan credit
+ * overview, `POST .../cookie` validates and stores or clears a pasted Cookie,
+ * and `POST .../login` starts a dedicated Edge/Chrome window that signs in to
+ * the console, captures its Cookie through the DevTools socket, verifies it
+ * and stores it. The Cookie never travels back to the browser and the console
+ * is only ever contacted from the Host.
+ */
+
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const CONSOLE_BASE = 'https://maas.antdigital.com'
+const CONSOLE_LOGIN_URL = CONSOLE_BASE + '/console'
+const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
+const COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
+const PLUGIN_VERSION = '1.2.1'
+const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
+const LOGIN_POLL_MS = 2000
+const LOGIN_RECHECK_MS = 10000
+const LOGIN_START_TIMEOUT_MS = 20000
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const FETCH_TIMEOUT_MS = 15000
+const BODY_LIMIT_BYTES = 128 * 1024
+
+export const name = 'dsh-antdigital-credits'
+export const inject = ['webServer', 'credentials']
+
+// --- HTTP helpers ----------------------------------------------------------
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  })
+  res.end(payload)
+}
+
+function isLocalHostname(name) {
+  const host = String(name).toLowerCase().replace(/^\[|\]$/g, '')
+  return host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
+}
+
+function authorityHostname(header) {
+  try {
+    return new URL('http://' + header).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Browser CSRF / DNS-rebinding gate: the request must be addressed to the
+ * loopback interface or to the address the socket actually arrived on, and a
+ * present Origin must satisfy the same rule. This is not authentication; it is
+ * the same boundary the other loopback plugin routes use.
+ */
+function requestAllowed(req) {
+  const hostHeader = req.headers?.host
+  if (typeof hostHeader !== 'string' || hostHeader.trim() === '') return false
+  const hostname = authorityHostname(hostHeader.trim())
+  if (hostname === undefined) return false
+  const local = String(req.socket?.localAddress ?? '').toLowerCase().replace(/^\[|\]$/g, '')
+  if (!isLocalHostname(hostname) && !(local !== '' && hostname === local)) return false
+  const origin = req.headers?.origin
+  if (origin === undefined || origin === '') return true
+  try {
+    const url = new URL(origin)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    const originHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return isLocalHostname(originHost) || (local !== '' && originHost === local)
+  } catch {
+    return false
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    let settled = false
+    req.on('data', (chunk) => {
+      if (settled) return
+      size += chunk.length
+      if (size > BODY_LIMIT_BYTES) {
+        settled = true
+        reject(new Error('request body too large'))
+        req.pause()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (settled) return
+      try {
+        const text = Buffer.concat(chunks).toString('utf8')
+        const value = text === '' ? {} : JSON.parse(text)
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('request body must be a JSON object')
+        settled = true
+        resolve(value)
+      } catch (error) {
+        settled = true
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+    req.on('error', (error) => {
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+  })
+}
+
+// --- Console helpers -------------------------------------------------------
+
+/**
+ * Read a Cookie value out of whatever the user pasted: a bare Cookie value, a
+ * `Cookie: ...` header line, a whole "Copy request headers" block, or a cURL /
+ * PowerShell request snippet. Everything after a line break is not part of the
+ * Cookie value, so a multi-line paste must be narrowed to its cookie line.
+ */
+function normalizeCookie(value) {
+  if (typeof value !== 'string') return ''
+  let raw = value.replace(/\r\n?/g, '\n').trim()
+  if (raw === '') return ''
+  let match = /(?:^|\s)(?:-H|--header)\s+(['"])cookie\s*:\s*([\s\S]*?)\1/i.exec(raw)
+  if (match !== null) {
+    raw = match[2]
+  } else {
+    match = /(?:^|\s)(?:-b|--cookie)\s+(['"])([\s\S]*?)\1/i.exec(raw)
+    if (match !== null) {
+      raw = match[2]
+    } else {
+      match = /["']cookie["']\s*=\s*["']([\s\S]*?)["']/i.exec(raw)
+      if (match !== null) {
+        raw = match[1]
+      } else {
+        match = /(?:^|\n)\s*cookie\s*:\s*([^\n]+)/i.exec(raw)
+        if (match !== null) raw = match[1]
+      }
+    }
+  }
+  raw = raw.trim().replace(/^cookie\s*:\s*/i, '')
+  return raw.replace(/\s+/g, ' ').trim()
+}
+
+function num(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function findTenantId(json) {
+  const seen = new Set()
+  const walk = (value, depth) => {
+    if (depth > 8 || value === null || typeof value !== 'object') return ''
+    if (seen.has(value)) return ''
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = walk(item, depth + 1)
+        if (found) return found
+      }
+      return ''
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (/^tenantid$/i.test(key) && (typeof entry === 'string' || typeof entry === 'number')) {
+        const id = String(entry).trim()
+        if (id) return id
+      }
+    }
+    for (const entry of Object.values(value)) {
+      const found = walk(entry, depth + 1)
+      if (found) return found
+    }
+    return ''
+  }
+  return walk(json, 0)
+}
+
+async function consoleGet(path, cookie) {
+  const response = await fetch(CONSOLE_BASE + path, {
+    method: 'GET',
+    headers: {
+      accept: 'application/json',
+      cookie,
+      referer: CONSOLE_BASE + '/',
+      'user-agent': USER_AGENT,
+    },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  })
+  let body = null
+  try {
+    const text = await response.text()
+    if (text) body = JSON.parse(text)
+  } catch {
+    body = null
+  }
+  return { status: response.status, ok: response.ok, body }
+}
+
+function sessionInvalid(result) {
+  if (result.status === 401 || result.status === 403) return true
+  const body = result.body
+  if (body && typeof body === 'object' && body.success === false) {
+    if (Number(body.errorCode) === 10002) return true
+    if (typeof body.errorMsg === 'string' && /^forbidden$/i.test(body.errorMsg.trim())) return true
+    if (typeof body.errorDetail === 'string' && /verifyUserSession failed/i.test(body.errorDetail)) return true
+  }
+  return false
+}
+
+/** Ask the console who owns this Cookie; a tenant id proves the session works. */
+async function probeCookie(cookie) {
+  let user
+  try {
+    user = await consoleGet('/onexapi/common/spi/userInfo', cookie)
+  } catch {
+    return { ok: false, code: 'network' }
+  }
+  if (sessionInvalid(user)) return { ok: false, code: 'cookie-invalid' }
+  if (!user.ok) return { ok: false, code: 'console-error', status: user.status }
+  const tenantId = findTenantId(user.body)
+  if (tenantId === '') return { ok: false, code: 'no-tenant' }
+  return { ok: true, tenantId }
+}
+
+/**
+ * Only cookies a browser would send to maas.antdigital.com: the console's own
+ * host-only cookies and cookies for the parent `.antdigital.com` domain. Cookies
+ * of unrelated `*.antdigital.com` subdomains must not be replayed to the console.
+ */
+function isConsoleCookieDomain(domain) {
+  if (typeof domain !== 'string') return false
+  const normalized = domain.toLowerCase()
+  if (normalized === '.antdigital.com') return true
+  const host = normalized.replace(/^\./, '')
+  return host === 'maas.antdigital.com'
+}
+
+/**
+ * Build a Cookie request header from the browser's cookie jar. Only cookies
+ * belonging to antdigital.com are kept; duplicate names prefer the longest
+ * (most specific) path, and expired entries are dropped.
+ */
+function cookieHeaderFromJar(cookies) {
+  if (!Array.isArray(cookies)) return ''
+  const now = Date.now()
+  const byName = new Map()
+  for (const cookie of cookies) {
+    if (!cookie || typeof cookie.name !== 'string' || typeof cookie.value !== 'string') continue
+    if (cookie.name === '' || cookie.value === '') continue
+    if (!isConsoleCookieDomain(cookie.domain)) continue
+    if (typeof cookie.expires === 'number' && cookie.expires > 0 && cookie.expires * 1000 <= now) continue
+    const cookiePath = typeof cookie.path === 'string' && cookie.path !== '' ? cookie.path : '/'
+    const score = cookiePath === '/' ? 100000 : cookiePath.length
+    const previous = byName.get(cookie.name)
+    if (previous === undefined || score > previous.score) byName.set(cookie.name, { cookie, score })
+  }
+  return [...byName.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([cookieName, entry]) => cookieName + '=' + entry.cookie.value)
+    .join('; ')
+}
+
+function packagesArray(body) {
+  const data = body && typeof body === 'object' ? body.data : undefined
+  if (Array.isArray(data)) return data
+  if (data && typeof data === 'object') {
+    for (const key of ['list', 'records', 'packages']) {
+      if (Array.isArray(data[key])) return data[key]
+    }
+  }
+  if (Array.isArray(body)) return body
+  return []
+}
+
+function parseTime(value) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null
+    return value < 1e11 ? value * 1000 : value
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const ms = Date.parse(value.trim())
+    return Number.isFinite(ms) ? ms : null
+  }
+  return null
+}
+
+function earliestExpiry(packages, data, now) {
+  let best = null
+  const consider = (ms) => {
+    if (ms !== null && (best === null || ms < best)) best = ms
+  }
+  for (const entry of packagesArray(packages && packages.body)) {
+    if (!entry || typeof entry !== 'object') continue
+    const remaining = num(entry.remainingCredit)
+    const at = parseTime(entry.expireTime)
+    if (remaining !== null && remaining > 0 && at !== null) consider(at)
+  }
+  if (best !== null) return new Date(best).toISOString()
+  const active = data && Array.isArray(data.activePackages) ? data.activePackages : []
+  for (const entry of active) {
+    if (!entry || typeof entry !== 'object') continue
+    const remaining = num(entry.remainingCredit)
+    const days = num(entry.expireDays)
+    if (remaining !== null && remaining > 0 && days !== null && days > 0) consider(now + days * 86400000)
+  }
+  if (best !== null) return new Date(best).toISOString()
+  const days = data ? num(data.nearestExpireDays) : null
+  if (days !== null && days > 0) return new Date(now + days * 86400000).toISOString()
+  return undefined
+}
+
+function formatBalance(balance) {
+  const data = balance && balance.body && typeof balance.body === 'object' ? balance.body.data : undefined
+  if (!data || typeof data !== 'object') return undefined
+  const amount = num(data.balance)
+  if (amount === null) return undefined
+  const code = data.currencyValue === undefined || data.currencyValue === null ? '' : String(data.currencyValue).trim()
+  if (code === '' || code === '156') return { amount, text: '¥' + amount.toFixed(2), currency: 'CNY' }
+  if (code === '840') return { amount, text: '$' + amount.toFixed(2), currency: 'USD' }
+  return { amount, text: amount.toFixed(2) + ' ' + code, currency: code }
+}
+
+function summarize(overview, packages, balance) {
+  const data = overview.body && typeof overview.body === 'object' ? overview.body.data : undefined
+  if (!data || typeof data !== 'object') {
+    return { ok: false, configured: true, code: 'unexpected', message: '控制台额度接口返回格式异常' }
+  }
+  let remaining = num(data.totalRemainingCredit)
+  let consumed = num(data.totalConsumedCredit)
+  let total = num(data.totalCredit)
+  if (consumed === null && total !== null && remaining !== null) consumed = total - remaining
+  if (total === null && consumed !== null && remaining !== null) total = consumed + remaining
+  if (remaining === null || total === null || consumed === null) {
+    return { ok: false, configured: true, code: 'unexpected', message: '控制台额度接口缺少额度数值' }
+  }
+  const credits = { remaining, total, consumed }
+  if (total > 0) credits.usedPercent = Math.max(0, Math.round((consumed / total) * 1000) / 10)
+  const expiresAt = earliestExpiry(packages, data, Date.now())
+  if (expiresAt !== undefined) credits.expiresAt = expiresAt
+  let plan = 'Token Plan for Agent'
+  if (Array.isArray(data.activePackages) && data.activePackages.length > 0) {
+    const first = data.activePackages[0]
+    if (first && typeof first.packageDisplayName === 'string' && first.packageDisplayName.trim() !== '') {
+      plan = first.packageDisplayName.trim()
+    }
+  }
+  const result = { ok: true, configured: true, plan, credits, checkedAt: Date.now() }
+  const balanceInfo = formatBalance(balance)
+  if (balanceInfo !== undefined) result.balance = balanceInfo
+  return result
+}
+
+async function collectStatus(ctx) {
+  let info
+  try {
+    info = await ctx.credentials.describe(COOKIE_REF)
+  } catch {
+    info = undefined
+  }
+  if (!info || info.configured !== true) return { ok: true, configured: false }
+  let hit
+  try {
+    hit = await ctx.credentials.resolve(COOKIE_REF)
+  } catch {
+    hit = undefined
+  }
+  const cookie = hit && typeof hit.value === 'string' ? hit.value : ''
+  if (cookie === '') return { ok: true, configured: false }
+
+  let user
+  try {
+    user = await consoleGet('/onexapi/common/spi/userInfo', cookie)
+  } catch {
+    return { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
+  }
+  if (sessionInvalid(user)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请重新粘贴 Cookie' }
+  if (!user.ok) return { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${user.status}` }
+  const tenantId = findTenantId(user.body)
+  if (tenantId === '') return { ok: false, configured: true, code: 'no-tenant', message: '控制台账号信息中没有 tenantId' }
+
+  const base = `/api/v1/tenants/${encodeURIComponent(tenantId)}`
+  let overview
+  try {
+    overview = await consoleGet(base + '/credit/plan/overview', cookie)
+  } catch {
+    return { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
+  }
+  if (sessionInvalid(overview)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请重新粘贴 Cookie' }
+  if (!overview.ok) return { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${overview.status}` }
+
+  let packages = null
+  let balance = null
+  const extras = await Promise.allSettled([
+    consoleGet(base + '/credit/plan/packages', cookie),
+    consoleGet(base + '/balance', cookie),
+  ])
+  if (extras[0].status === 'fulfilled' && extras[0].value.ok) packages = extras[0].value
+  if (extras[1].status === 'fulfilled' && extras[1].value.ok) balance = extras[1].value
+
+  return summarize(overview, packages, balance)
+}
+
+// --- One-click console login ------------------------------------------------
+
+let loginSession
+let loginSequence = 0
+
+function loginSnapshot(session) {
+  if (session === undefined) return { active: false, state: 'idle' }
+  const active = session.state === 'starting' || session.state === 'waiting'
+  const snapshot = { active, state: session.state }
+  if (session.code !== undefined) snapshot.code = session.code
+  if (session.message !== undefined) snapshot.message = session.message
+  if (session.startedAt !== undefined) snapshot.startedAt = session.startedAt
+  if (session.finishedAt !== undefined) snapshot.finishedAt = session.finishedAt
+  return snapshot
+}
+
+function loginActive(session) {
+  return session !== undefined && (session.state === 'starting' || session.state === 'waiting')
+}
+
+function setLoginState(session, state, code, message) {
+  session.state = state
+  session.code = code
+  session.message = message
+  if (state === 'starting' || state === 'waiting') {
+    session.finishedAt = undefined
+    return
+  }
+  session.finishedAt = Date.now()
+  if (session.pollTimer !== undefined) {
+    clearInterval(session.pollTimer)
+    session.pollTimer = undefined
+  }
+  if (session.timeoutTimer !== undefined) {
+    clearTimeout(session.timeoutTimer)
+    session.timeoutTimer = undefined
+  }
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function browserCandidates() {
+  const candidates = []
+  if (process.platform === 'win32') {
+    const roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
+      .filter((root) => typeof root === 'string' && root !== '')
+    for (const root of roots) {
+      candidates.push(path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'))
+      candidates.push(path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'))
+    }
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge')
+    candidates.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    candidates.push('/Applications/Chromium.app/Contents/MacOS/Chromium')
+  } else {
+    const dirs = (process.env.PATH || '').split(path.delimiter).filter((dir) => dir !== '')
+    for (const dir of dirs) {
+      for (const name of ['microsoft-edge', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+        candidates.push(path.join(dir, name))
+      }
+    }
+  }
+  return candidates
+}
+
+function findBrowser() {
+  for (const candidate of browserCandidates()) {
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate
+    } catch { /* keep looking */ }
+  }
+  return undefined
+}
+
+/** Dedicated browser profile used only by the one-click login window. */
+function loginProfileDir() {
+  const home = os.homedir()
+  let base
+  if (process.platform === 'win32') base = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
+  else if (process.platform === 'darwin') base = path.join(home, 'Library', 'Application Support')
+  else base = process.env.XDG_CONFIG_HOME || path.join(home, '.config')
+  return path.join(base, 'dsh-antdigital-credits', 'browser-profile')
+}
+
+function removeLoginProfile() {
+  try {
+    fs.rmSync(loginProfileDir(), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
+  } catch { /* best effort */ }
+}
+
+/** Small Chrome DevTools Protocol client over the runtime's built-in WebSocket. */
+function connectCdp(wsUrl) {
+  return new Promise((resolve, reject) => {
+    if (typeof WebSocket !== 'function') {
+      reject(new Error('WebSocket is unavailable in this runtime'))
+      return
+    }
+    let socket
+    try {
+      socket = new WebSocket(wsUrl)
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)))
+      return
+    }
+    const pending = new Map()
+    let nextId = 1
+    let closed = false
+    let opened = false
+    const settlePending = (error) => {
+      for (const entry of pending.values()) entry.reject(error)
+      pending.clear()
+    }
+    const connectTimer = setTimeout(() => {
+      if (opened) return
+      try { socket.close() } catch { /* ignore */ }
+      reject(new Error('DevTools connection timed out'))
+    }, 5000)
+    socket.addEventListener('open', () => {
+      opened = true
+      clearTimeout(connectTimer)
+      resolve({
+        call(method, params = {}) {
+          if (closed) return Promise.reject(new Error('DevTools connection closed'))
+          const id = nextId
+          nextId += 1
+          return new Promise((resolveCall, rejectCall) => {
+            const callTimer = setTimeout(() => {
+              pending.delete(id)
+              rejectCall(new Error('DevTools call timed out'))
+            }, 5000)
+            pending.set(id, {
+              resolve: (value) => { clearTimeout(callTimer); resolveCall(value) },
+              reject: (error) => { clearTimeout(callTimer); rejectCall(error) },
+            })
+            try {
+              socket.send(JSON.stringify({ id, method, params }))
+            } catch (error) {
+              clearTimeout(callTimer)
+              pending.delete(id)
+              rejectCall(error instanceof Error ? error : new Error(String(error)))
+            }
+          })
+        },
+        close() {
+          if (closed) return
+          closed = true
+          try { socket.close() } catch { /* ignore */ }
+        },
+      })
+    }, { once: true })
+    socket.addEventListener('message', (event) => {
+      let message
+      try {
+        message = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8'))
+      } catch {
+        return
+      }
+      if (message === null || typeof message !== 'object' || typeof message.id !== 'number') return
+      const entry = pending.get(message.id)
+      if (entry === undefined) return
+      pending.delete(message.id)
+      if (message.error !== undefined) entry.reject(new Error(message.error.message || 'DevTools call failed'))
+      else entry.resolve(message.result)
+    })
+    socket.addEventListener('error', () => {
+      if (!opened) {
+        clearTimeout(connectTimer)
+        reject(new Error('DevTools connection failed'))
+      }
+      settlePending(new Error('DevTools connection failed'))
+    })
+    socket.addEventListener('close', () => {
+      closed = true
+      clearTimeout(connectTimer)
+      if (!opened) reject(new Error('DevTools connection closed'))
+      settlePending(new Error('DevTools connection closed'))
+    })
+  })
+}
+
+async function closeLoginBrowser(session) {
+  if (session.closing === true) return
+  session.closing = true
+  const cdp = session.cdp
+  if (cdp !== undefined) {
+    try { await Promise.race([cdp.call('Browser.close'), delay(2000)]) } catch { /* ignore */ }
+    try { cdp.close() } catch { /* ignore */ }
+    session.cdp = undefined
+  }
+  if (session.child !== undefined && session.exited !== true) {
+    await Promise.race([session.exitedPromise, delay(2500)])
+    if (session.exited !== true) {
+      try { session.child.kill() } catch { /* ignore */ }
+      await Promise.race([session.exitedPromise, delay(1000)])
+    }
+  }
+}
+
+function stopLoginNow() {
+  const session = loginSession
+  if (session === undefined) return
+  if (loginActive(session)) setLoginState(session, 'cancelled', 'cancelled', '已取消登录')
+  const cdp = session.cdp
+  if (cdp !== undefined) {
+    try { void cdp.call('Browser.close').catch(() => {}) } catch { /* ignore */ }
+    try { cdp.close() } catch { /* ignore */ }
+    session.cdp = undefined
+  }
+  if (session.child !== undefined && session.exited !== true) {
+    try { session.child.kill() } catch { /* ignore */ }
+  }
+  loginSession = undefined
+}
+
+async function pollLogin(ctx, session) {
+  if (loginSession !== session || session.state !== 'waiting' || session.polling === true) return
+  session.polling = true
+  try {
+    const cdp = session.cdp
+    if (cdp === undefined) return
+    const result = await cdp.call('Storage.getCookies')
+    if (loginSession !== session || session.state !== 'waiting') return
+    const cookie = cookieHeaderFromJar(result && result.cookies)
+    if (cookie === '') return
+    if (cookie === session.lastCookie && Date.now() - session.lastCheckAt < LOGIN_RECHECK_MS) return
+    session.lastCookie = cookie
+    session.lastCheckAt = Date.now()
+    const check = await probeCookie(cookie)
+    if (loginSession !== session || session.state !== 'waiting') return
+    if (!check.ok) return
+    try {
+      await ctx.credentials.set(COOKIE_REF, cookie)
+    } catch (error) {
+      ctx.logger?.warn?.('antdigital-credits: login cookie store failed', error)
+      failLogin(ctx, session, 'storage', '无法保存到凭据存储')
+      return
+    }
+    if (loginSession !== session || session.state !== 'waiting') return
+    setLoginState(session, 'success', undefined, undefined)
+    void closeLoginBrowser(session)
+  } catch (error) {
+    ctx.logger?.warn?.('antdigital-credits: login poll failed', error)
+  } finally {
+    session.polling = false
+  }
+}
+
+function failLogin(ctx, session, code, message) {
+  if (loginSession !== session || !loginActive(session)) return
+  setLoginState(session, 'failed', code, message)
+  void closeLoginBrowser(session)
+}
+
+async function runLoginSession(ctx, session) {
+  const portFile = path.join(session.profileDir, 'DevToolsActivePort')
+  let port
+  let wsPath
+  const deadline = Date.now() + LOGIN_START_TIMEOUT_MS
+  while (Date.now() < deadline) {
+    if (loginSession !== session || session.state !== 'starting') return
+    if (session.exited === true) return
+    try {
+      if (fs.existsSync(portFile)) {
+        const lines = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)
+        const parsed = Number.parseInt(lines[0], 10)
+        if (Number.isFinite(parsed) && parsed > 0 && typeof lines[1] === 'string' && lines[1].trim() !== '') {
+          port = parsed
+          wsPath = lines[1].trim()
+          break
+        }
+      }
+    } catch { /* keep polling */ }
+    await delay(200)
+  }
+  if (port === undefined || wsPath === undefined) {
+    failLogin(ctx, session, 'browser-start', '无法启动登录浏览器')
+    return
+  }
+  let cdp
+  try {
+    cdp = await connectCdp(`ws://127.0.0.1:${port}${wsPath}`)
+  } catch {
+    failLogin(ctx, session, 'browser-start', '无法连接登录浏览器')
+    return
+  }
+  if (loginSession !== session || session.state !== 'starting') {
+    try { cdp.close() } catch { /* ignore */ }
+    return
+  }
+  session.cdp = cdp
+  session.state = 'waiting'
+  session.lastCookie = ''
+  session.lastCheckAt = 0
+  session.pollTimer = setInterval(() => { void pollLogin(ctx, session) }, LOGIN_POLL_MS)
+  session.timeoutTimer = setTimeout(() => {
+    failLogin(ctx, session, 'login-timeout', '等待登录超时')
+  }, LOGIN_TIMEOUT_MS)
+  void pollLogin(ctx, session)
+}
+
+async function startLogin(ctx) {
+  if (loginActive(loginSession)) return { ok: true, login: loginSnapshot(loginSession) }
+  const session = {
+    sequence: ++loginSequence,
+    state: 'starting',
+    startedAt: Date.now(),
+    finishedAt: undefined,
+    code: undefined,
+    message: undefined,
+    child: undefined,
+    cdp: undefined,
+    profileDir: undefined,
+    exited: false,
+    exitedPromise: undefined,
+    resolveExit: undefined,
+    closing: false,
+    polling: false,
+    lastCookie: '',
+    lastCheckAt: 0,
+    pollTimer: undefined,
+    timeoutTimer: undefined,
+  }
+  session.exitedPromise = new Promise((resolve) => { session.resolveExit = resolve })
+  loginSession = session
+
+  const executable = findBrowser()
+  if (executable === undefined) {
+    setLoginState(session, 'failed', 'browser-not-found', '未找到 Microsoft Edge 或 Google Chrome')
+    return { ok: false, code: 'browser-not-found', message: '未找到 Microsoft Edge 或 Google Chrome' }
+  }
+  const profileDir = loginProfileDir()
+  try {
+    fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+  } catch {
+    setLoginState(session, 'failed', 'browser-start', '无法创建登录浏览器配置目录')
+    return { ok: false, code: 'browser-start', message: '无法创建登录浏览器配置目录' }
+  }
+  session.profileDir = profileDir
+
+  let child
+  try {
+    child = spawn(executable, [
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profileDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-sync',
+      '--window-size=1180,860',
+      '--new-window',
+      CONSOLE_LOGIN_URL,
+    ], { stdio: 'ignore', windowsHide: false })
+  } catch (error) {
+    ctx.logger?.warn?.('antdigital-credits: login browser spawn failed', error)
+    setLoginState(session, 'failed', 'browser-start', '无法启动登录浏览器')
+    return { ok: false, code: 'browser-start', message: '无法启动登录浏览器' }
+  }
+  session.child = child
+  child.once('error', (error) => {
+    ctx.logger?.warn?.('antdigital-credits: login browser error', error)
+    if (loginSession === session && loginActive(session)) {
+      failLogin(ctx, session, 'browser-start', '无法启动登录浏览器')
+    }
+  })
+  child.once('exit', () => {
+    session.exited = true
+    if (typeof session.resolveExit === 'function') session.resolveExit()
+    if (loginSession !== session || session.closing) return
+    if (session.state === 'starting') {
+      failLogin(ctx, session, 'browser-start', '登录浏览器启动失败')
+    } else if (session.state === 'waiting') {
+      setLoginState(session, 'cancelled', 'login-closed', '登录窗口已关闭，登录未完成')
+      if (session.cdp !== undefined) {
+        try { session.cdp.close() } catch { /* ignore */ }
+        session.cdp = undefined
+      }
+    }
+  })
+  void runLoginSession(ctx, session)
+  return { ok: true, login: loginSnapshot(session) }
+}
+
+async function cancelLogin() {
+  const session = loginSession
+  if (session === undefined) return loginSnapshot(undefined)
+  if (loginActive(session)) {
+    setLoginState(session, 'cancelled', 'cancelled', '已取消登录')
+    await closeLoginBrowser(session)
+  }
+  return loginSnapshot(session)
+}
+
+// --- Plugin entry ----------------------------------------------------------
+
+export function apply(ctx) {
+  const route = (spec) => ctx.effect(() => ctx.webServer.register(spec))
+
+  // A reload or disable must not leave the dedicated login browser running.
+  ctx.effect(() => () => { stopLoginNow() })
+
+  route({
+    kind: 'exact',
+    path: `${ROUTE_BASE}/status`,
+    handler: async (req, res) => {
+      if (req.method !== 'GET') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 GET' })
+      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      try {
+        sendJson(res, 200, { ...(await collectStatus(ctx)), pluginVersion: PLUGIN_VERSION })
+      } catch (error) {
+        ctx.logger?.warn?.('antdigital-credits: status read failed', error)
+        sendJson(res, 500, { ok: false, configured: true, code: 'internal', message: '读取积分失败' })
+      }
+    },
+  })
+
+  route({
+    kind: 'exact',
+    path: `${ROUTE_BASE}/cookie`,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
+      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch {
+        return sendJson(res, 400, { ok: false, code: 'bad-request', message: '请求格式无效' })
+      }
+      const cookie = normalizeCookie(body.cookie)
+      if (loginActive(loginSession)) {
+        return sendJson(res, 409, { ok: false, code: 'login-active', message: '请先完成或取消一键登录' })
+      }
+      if (cookie === '') {
+        try {
+          await ctx.credentials.unset(COOKIE_REF)
+        } catch (error) {
+          ctx.logger?.warn?.('antdigital-credits: cookie clear failed', error)
+          return sendJson(res, 500, { ok: false, code: 'storage', message: '无法清除已保存的 Cookie' })
+        }
+        // Clear the dedicated browser session too, so "Clear Cookie" really signs out.
+        removeLoginProfile()
+        return sendJson(res, 200, { ok: true, configured: false })
+      }
+      if (cookie.length > 64 * 1024 || !cookie.includes('=')) {
+        return sendJson(res, 400, { ok: false, code: 'invalid-cookie', message: '请粘贴完整的 Cookie 请求头' })
+      }
+      const check = await probeCookie(cookie)
+      if (!check.ok) {
+        if (check.code === 'network') return sendJson(res, 502, { ok: false, code: 'network', message: '无法连接蚂蚁数科控制台' })
+        if (check.code === 'cookie-invalid') return sendJson(res, 400, { ok: false, code: 'cookie-invalid', message: 'Cookie 无效或已过期，请重新登录控制台后复制' })
+        if (check.code === 'console-error') return sendJson(res, 502, { ok: false, code: 'console-error', message: `控制台返回 HTTP ${check.status}` })
+        if (check.code === 'no-tenant') return sendJson(res, 400, { ok: false, code: 'no-tenant', message: '控制台账号信息中没有 tenantId' })
+        return sendJson(res, 500, { ok: false, code: 'unexpected', message: '读取控制台账号信息失败' })
+      }
+      try {
+        await ctx.credentials.set(COOKIE_REF, cookie)
+      } catch (error) {
+        ctx.logger?.warn?.('antdigital-credits: cookie store failed', error)
+        return sendJson(res, 500, { ok: false, code: 'storage', message: '无法保存到凭据存储' })
+      }
+      return sendJson(res, 200, { ok: true, configured: true })
+    },
+  })
+
+  route({
+    kind: 'exact',
+    path: `${ROUTE_BASE}/login`,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
+      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      req.resume()
+      try {
+        const started = await startLogin(ctx)
+        if (!started.ok) return sendJson(res, 400, started)
+        return sendJson(res, 200, { ok: true, login: started.login })
+      } catch (error) {
+        ctx.logger?.warn?.('antdigital-credits: login start failed', error)
+        return sendJson(res, 500, { ok: false, code: 'internal', message: '无法启动一键登录' })
+      }
+    },
+  })
+
+  route({
+    kind: 'exact',
+    path: `${ROUTE_BASE}/login/status`,
+    handler: (req, res) => {
+      if (req.method !== 'GET') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 GET' })
+      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      return sendJson(res, 200, { ok: true, login: loginSnapshot(loginSession), pluginVersion: PLUGIN_VERSION })
+    },
+  })
+
+  route({
+    kind: 'exact',
+    path: `${ROUTE_BASE}/login/cancel`,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
+      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      req.resume()
+      try {
+        const login = await cancelLogin()
+        return sendJson(res, 200, { ok: true, login })
+      } catch (error) {
+        ctx.logger?.warn?.('antdigital-credits: login cancel failed', error)
+        return sendJson(res, 500, { ok: false, code: 'internal', message: '无法取消一键登录' })
+      }
+    },
+  })
+}
+
+/** Pure helpers exported for tests; not part of the runtime surface. */
+export const _internal = {
+  normalizeCookie,
+  findTenantId,
+  summarize,
+  formatBalance,
+  earliestExpiry,
+  packagesArray,
+  requestAllowed,
+  sessionInvalid,
+  isConsoleCookieDomain,
+  cookieHeaderFromJar,
+  browserCandidates,
+  findBrowser,
+  loginProfileDir,
+}

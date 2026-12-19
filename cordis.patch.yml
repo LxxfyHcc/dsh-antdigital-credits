@@ -1,0 +1,4 @@
+# Registers the AntDigital MaaS credit readout bundle.
+- insert:
+    - id: dsh-antdigital-credits
+      name: dsh-antdigital-credits

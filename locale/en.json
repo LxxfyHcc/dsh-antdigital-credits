@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AntDigital MaaS credits",
+    "description": "Shows the Token Plan credits left and the pay-as-you-go balance of your AntDigital MaaS (maas.antdigital.com) console account inside DeepSeek Harness. In Settings → AntDigital MaaS choose One-click login to sign in through a dedicated Edge/Chrome window, which saves the Cookie automatically; pasting the full console Cookie request header also works. The pill beside the composer's model picker shows the remaining credits and the earliest expiry date, with used credits, plan, balance and update time on hover; the pill and this page refresh every five minutes. The Cookie expires with the console session; sign in again when it does. The Cookie is stored in this machine's credential store and sent only to maas.antdigital.com. The login window's browser data is also stored locally and is removed by Clear Cookie. Turning the plugin off removes the pill and this page."
+  }
+}
