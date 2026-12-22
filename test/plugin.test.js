@@ -115,6 +115,32 @@ test('normalizeCookie accepts cookie headers, cURL, PowerShell and bare values',
   assert.equal(_internal.normalizeCookie(null), '')
 })
 
+test('normalizeCookie reads pasted header blocks and PowerShell header maps', () => {
+  assert.equal(_internal.normalizeCookie('accept: application/json\nuser-agent: x\ncookie: s=7; t=8\n'), 's=7; t=8')
+  assert.equal(_internal.normalizeCookie('Invoke-RestMethod -Headers @{ cookie = "a=1"; other = 2 }'), 'a=1')
+  assert.equal(_internal.normalizeCookie("curl -b 'q=9' https://maas.antdigital.com/console"), 'q=9')
+})
+
+test('normalizeCookie parses pathological pastes in linear time', () => {
+  const pathological = Array.from({ length: 8192 }, () => "-H 'cookie:").join('\n')
+  const started = Date.now()
+  const result = _internal.normalizeCookie(pathological)
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 500, 'normalizeCookie took ' + elapsed + 'ms')
+  assert.equal(typeof result, 'string')
+})
+
+test('login route rejects a malformed JSON body without starting a browser', async () => {
+  const fixture = makeFixture()
+  const res = mockRes()
+  await fixture.handler('/plugins/dsh-antdigital-credits/login')(
+    mockReq({ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{broken' }),
+    res,
+  )
+  assert.equal(res.status, 400)
+  assert.equal(JSON.parse(res.body).code, 'bad-request')
+})
+
 test('cookieHeaderFromCookies preserves order and keeps only console domains', () => {
   const now = Math.floor(Date.now() / 1000)
   const cookies = [

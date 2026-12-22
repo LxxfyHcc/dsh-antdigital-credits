@@ -63,6 +63,8 @@ window.__ModuleLoader__.load({
       'loginStartingState': '正在打开浏览器…',
       'loginRemaining': '请在弹出的浏览器窗口中完成登录，剩余约 {min} 分钟。',
       'loginPortFallback': '本次登录使用了兼容模式的调试端口（仅本机回环、随机端口，且只在登录窗口打开期间存在）。',
+      'autoCleanupProfile': '登录成功后立即清理登录窗口数据',
+      'autoCleanupHint': '更私密：保存 Cookie 后专用窗口不留任何登录痕迹，下次一键登录需要重新登录控制台。',
       'loginWaiting': '请在弹出的浏览器窗口中登录蚂蚁数科控制台。登录成功后会自动保存 Cookie 并关闭窗口。',
       'loginCancel': '取消登录',
       'loginCancelling': '正在取消…',
@@ -157,6 +159,8 @@ window.__ModuleLoader__.load({
       'loginStartingState': 'Opening the browser…',
       'loginRemaining': 'Finish signing in in the opened browser window; about {min} min left.',
       'loginPortFallback': 'This sign-in used compatibility-mode debugging: a loopback, random port that exists only while the login window is open.',
+      'autoCleanupProfile': 'Clear the login window data right after sign-in succeeds',
+      'autoCleanupHint': 'More private: the dedicated window keeps no sign-in traces, and the next one-click login starts fresh at the console sign-in page.',
       'loginWaiting': 'Sign in to the AntDigital console in the browser window that opened. After a successful sign-in the Cookie is saved and the window closes automatically.',
       'loginCancel': 'Cancel login',
       'loginCancelling': 'Cancelling…',
@@ -422,6 +426,9 @@ window.__ModuleLoader__.load({
 
     function CreditsSection(props) {
       const t = props.t
+      const [autoCleanupProfile, setAutoCleanupProfile] = useState(() => {
+        try { return globalThis.localStorage?.getItem('antdigital-credits.autoCleanupProfile') === '1' } catch { return false }
+      })
       const [hostLocal, setHostLocal] = useState(undefined)
       const { status, error } = useStatus(true)
       const [draft, setDraft] = useState('')
@@ -519,10 +526,18 @@ window.__ModuleLoader__.load({
 
       const refresh = () => run('refreshing', async () => { await refreshAllStatus() })
 
+      const setAutoCleanup = (next) => {
+        setAutoCleanupProfile(next)
+        try { globalThis.localStorage?.setItem('antdigital-credits.autoCleanupProfile', next ? '1' : '0') } catch { /* private mode: session-only */ }
+      }
+
       const startLogin = () => run('login', async () => {
         setNotice(undefined)
         setActionError(undefined)
-        const value = await requestJson('/login', { method: 'POST' })
+        const value = await requestJson('/login', {
+          method: 'POST',
+          body: { autoCleanupProfile: autoCleanupProfile === true },
+        })
         const next = value && value.login ? value.login : undefined
         if (next !== undefined) {
           hadActiveLogin.current = next.active === true || next.state === 'starting' || next.state === 'waiting'
@@ -637,6 +652,15 @@ window.__ModuleLoader__.load({
           ? h('div', { style: S.card },
               h('div', { style: S.label }, t('loginTitle')),
               h('div', { id: 'antdigital-credits-login-desc', style: S.hint }, t('loginDesc')),
+              h('label', { style: S.check, title: t('autoCleanupHint') },
+                h('input', {
+                  type: 'checkbox',
+                  checked: autoCleanupProfile,
+                  disabled: anyBusy,
+                  onChange: (event) => { setAutoCleanup(event.target.checked) },
+                }),
+                t('autoCleanupProfile'),
+              ),
               loginActive
                 ? h('div', { style: S.row, role: 'status' },
                     login.state === 'starting' ? t('loginStartingState') : t('loginWaiting'))

@@ -29,7 +29,7 @@ const CONSOLE_COOKIE_URLS = [
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
 const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
 const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.3.0'
+const PLUGIN_VERSION = '1.3.1'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_POLL_MS = 2000
 const LOGIN_RECHECK_MS = 10000
@@ -154,29 +154,43 @@ function readJsonBody(req) {
  * `Cookie: ...` header line, a whole "Copy request headers" block, or a cURL /
  * PowerShell request snippet. Everything after a line break is not part of the
  * Cookie value, so a multi-line paste must be narrowed to its cookie line.
+ *
+ * Parsing is line-scoped on purpose: every pattern runs per line with
+ * non-backtracking character classes, so a pathological multi-megabyte paste
+ * costs linear time instead of the quadratic backtracking a whole-input
+ * `[\s\S]*?` scan would risk.
  */
 function normalizeCookie(value) {
   if (typeof value !== 'string') return ''
-  let raw = value.replace(/\r\n?/g, '\n').trim()
-  if (raw === '') return ''
-  let match = /(?:^|\s)(?:-H|--header)\s+(['"])cookie\s*:\s*([\s\S]*?)\1/i.exec(raw)
-  if (match !== null) {
-    raw = match[2]
-  } else {
-    match = /(?:^|\s)(?:-b|--cookie)\s+(['"])([\s\S]*?)\1/i.exec(raw)
-    if (match !== null) {
-      raw = match[2]
-    } else {
-      match = /["']cookie["']\s*=\s*["']([\s\S]*?)["']/i.exec(raw)
-      if (match !== null) {
-        raw = match[1]
-      } else {
-        match = /(?:^|\n)\s*cookie\s*:\s*([^\n]+)/i.exec(raw)
-        if (match !== null) raw = match[1]
-      }
+  const lines = value.replace(/\r\n?/g, '\n').split('\n')
+  const findInLines = (pattern) => {
+    for (const line of lines) {
+      const match = pattern.exec(line)
+      if (match !== null) return match
     }
+    return null
   }
-  raw = raw.trim().replace(/^cookie\s*:\s*/i, '')
+  let match = findInLines(/(?:^|\s)(?:-H|--header)\s+(['"])cookie\s*:\s*([^'"\n]*)\1/i)
+  let captured = match !== null ? match[2] : null
+  if (captured === null) {
+    match = findInLines(/(?:^|\s)(?:-b|--cookie)\s+(['"])([^'"\n]*)\1/i)
+    if (match !== null) captured = match[2]
+  }
+  if (captured === null) {
+    match = findInLines(/["']cookie["']\s*=\s*["']([^"'\n]*)["']/i)
+    if (match !== null) captured = match[1]
+  }
+  if (captured === null) {
+    // PowerShell hashtable form with a bare key: `@{ cookie = "…" }`.
+    match = findInLines(/(?:^|\s)cookie\s*=\s*["']([^"'\n]*)["']/i)
+    if (match !== null) captured = match[1]
+  }
+  if (captured === null) {
+    match = findInLines(/^\s*cookie\s*:\s*(.+)$/i)
+    if (match !== null) captured = match[1]
+  }
+  if (captured === null) captured = value
+  let raw = captured.trim().replace(/^cookie\s*:\s*/i, '')
   return raw.replace(/\s+/g, ' ').trim()
 }
 
@@ -648,6 +662,25 @@ function loginProfileDir() {
 }
 
 /**
+ * Tighten the dedicated profile directory to the current user (Windows only):
+ * strip inherited ACLs and keep one full-control entry. Best effort — a
+ * failure only logs, it never blocks the login.
+ */
+async function hardenProfileAcl(profileDir) {
+  if (process.platform !== 'win32') return
+  const user = process.env.USERDOMAIN && process.env.USERNAME
+    ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}`
+    : os.userInfo().username
+  const command = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+  const child = spawn(command, [profileDir, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`], { stdio: 'ignore' })
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000)
+    child.once('close', () => { clearTimeout(timer); resolve() })
+    child.once('error', () => { clearTimeout(timer); resolve() })
+  })
+}
+
+/**
  * Refuse to recursively delete a path that another process replaced with a
  * symlink or junction. Only the plugin's own app-data directory and its
  * `browser-profile` child are ever eligible for deletion.
@@ -670,6 +703,9 @@ function removeLoginProfile() {
   const check = loginProfilePathCheck()
   if (!check.ok) return check
   try {
+    // Re-check immediately before deleting to close the symlink-swap window.
+    const recheck = loginProfilePathCheck()
+    if (!recheck.ok) return recheck
     fs.rmSync(loginProfileDir(), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
     return { ok: true }
   } catch {
@@ -931,13 +967,23 @@ async function pollLogin(ctx, session) {
     }
     if (loginSession !== session || session.state !== 'waiting') return
     invalidateStatusCache()
+    ctx.logger?.info?.('antdigital-credits: console cookie stored via one-click login')
     setLoginState(session, 'success', undefined, undefined)
-    void closeLoginBrowser(session)
+    void finishLoginSuccess(ctx, session)
   } catch (error) {
     ctx.logger?.warn?.('antdigital-credits: login poll failed', error)
   } finally {
     session.polling = false
   }
+}
+
+/** Close the login browser, then optionally wipe its profile when the caller opted in. */
+async function finishLoginSuccess(ctx, session) {
+  await closeLoginBrowser(session)
+  if (session.autoCleanupProfile !== true) return
+  const profile = removeLoginProfile()
+  if (profile.ok) ctx.logger?.info?.('antdigital-credits: login profile cleaned after successful sign-in')
+  else ctx.logger?.warn?.('antdigital-credits: post-login profile cleanup failed', profile.code)
 }
 
 function failLogin(ctx, session, code, message) {
@@ -1109,7 +1155,7 @@ async function runLoginSession(ctx, session) {
   await runPortLogin(ctx, session)
 }
 
-async function startLogin(ctx) {
+async function startLogin(ctx, options = {}) {
   if (loginActive(loginSession)) return { ok: true, login: loginSnapshot(loginSession) }
   const session = {
     sequence: ++loginSequence,
@@ -1119,6 +1165,7 @@ async function startLogin(ctx) {
     code: undefined,
     message: undefined,
     transport: 'pipe',
+    autoCleanupProfile: options.autoCleanupProfile === true,
     child: undefined,
     cdp: undefined,
     profileDir: undefined,
@@ -1136,6 +1183,7 @@ async function startLogin(ctx) {
   }
   session.exitedPromise = new Promise((resolve) => { session.resolveExit = resolve })
   loginSession = session
+  ctx.logger?.info?.(`antdigital-credits: one-click login started (${session.autoCleanupProfile ? 'auto-cleanup on' : 'auto-cleanup off'})`)
 
   const executable = findBrowser()
   if (executable === undefined) {
@@ -1156,6 +1204,7 @@ async function startLogin(ctx) {
   }
   session.profileDir = profileDir
   session.executable = executable
+  await hardenProfileAcl(profileDir)
   try {
     fs.rmSync(path.join(profileDir, 'DevToolsActivePort'), { force: true })
   } catch {
@@ -1265,6 +1314,7 @@ export function apply(ctx) {
           ctx.logger?.warn?.('antdigital-credits: cookie clear failed', error)
           return sendJson(res, 500, { ok: false, code: 'storage', message: '无法清除已保存的 Cookie' })
         }
+        ctx.logger?.info?.('antdigital-credits: console cookie cleared')
         invalidateStatusCache()
         // Clear the dedicated browser session too, so "Clear Cookie" really signs out.
         const profile = removeLoginProfile()
@@ -1295,6 +1345,7 @@ export function apply(ctx) {
         ctx.logger?.warn?.('antdigital-credits: cookie store failed', error)
         return sendJson(res, 500, { ok: false, code: 'storage', message: '无法保存到凭据存储' })
       }
+      ctx.logger?.info?.('antdigital-credits: console cookie stored (manual paste)')
       invalidateStatusCache()
       let profile = undefined
       if (body.resetLoginProfile === true) profile = removeLoginProfile()
@@ -1318,9 +1369,19 @@ export function apply(ctx) {
       if (!isLoopbackRemote(req)) {
         return sendJson(res, 403, { ok: false, code: 'login-local-only', message: '一键登录只允许在运行 DSH 的本机页面使用' })
       }
-      req.resume()
+      let autoCleanupProfile = false
+      if (isJsonContentType(req.headers?.['content-type'])) {
+        try {
+          const body = await readJsonBody(req)
+          if (body.autoCleanupProfile === true) autoCleanupProfile = true
+        } catch {
+          return sendJson(res, 400, { ok: false, code: 'bad-request', message: '请求格式无效' })
+        }
+      } else {
+        req.resume()
+      }
       try {
-        const started = await startLogin(ctx)
+        const started = await startLogin(ctx, { autoCleanupProfile })
         if (!started.ok) return sendJson(res, 400, started)
         return sendJson(res, 200, { ok: true, login: started.login })
       } catch (error) {
@@ -1388,6 +1449,7 @@ export const _internal = {
   parsePipeMessages,
   spawnLoginBrowser,
   loginSpawnArgs,
+  hardenProfileAcl,
   browserCandidates,
   findBrowser,
   loginProfileDir,
