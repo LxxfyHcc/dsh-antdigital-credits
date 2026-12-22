@@ -1,14 +1,16 @@
 /**
  * Host half of dsh-antdigital-credits.
  *
- * Keeps the AntDigital MaaS console Cookie in the profile credential store
- * (`ANTDIGITAL_CONSOLE_COOKIE`) and answers the plugin routes for the Client:
- * `GET  /plugins/dsh-antdigital-credits/status` reads the Token Plan credit
- * overview, `POST .../cookie` validates and stores or clears a pasted Cookie,
- * and `POST .../login` starts a dedicated Edge/Chrome window that signs in to
- * the console, captures its Cookie through the DevTools socket, verifies it
- * and stores it. The Cookie never travels back to the browser and the console
- * is only ever contacted from the Host.
+ * Keeps the AntDigital MaaS console Cookie in a plugin-owned credential
+ * record (`dsh-antdigital-credits/console-cookie`) and answers the plugin
+ * routes for the Client: `GET /status` reads the Token Plan credit overview,
+ * `POST /cookie` validates and stores or clears a pasted Cookie, and
+ * `POST /login` starts a dedicated Edge/Chrome window that signs in to the
+ * console, captures its Cookie through the DevTools socket, verifies it and
+ * stores it. The Cookie never travels back to the browser and the console is
+ * only ever contacted from the Host. Every route requires an authenticated
+ * DSH owner request through `ctx.connection.admit()`; there is no
+ * unauthenticated local fallback.
  */
 
 import { spawn } from 'node:child_process'
@@ -18,19 +20,28 @@ import path from 'node:path'
 
 const CONSOLE_BASE = 'https://maas.antdigital.com'
 const CONSOLE_LOGIN_URL = CONSOLE_BASE + '/console'
+const CONSOLE_COOKIE_URLS = [
+  CONSOLE_BASE + '/',
+  CONSOLE_LOGIN_URL,
+  CONSOLE_BASE + '/onexapi/common/spi/userInfo',
+]
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
-const COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.2.7'
+const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
+const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
+const PLUGIN_VERSION = '1.2.8'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_POLL_MS = 2000
 const LOGIN_RECHECK_MS = 10000
 const LOGIN_START_TIMEOUT_MS = 20000
+const STATUS_CACHE_TTL_MS = 15000
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const FETCH_TIMEOUT_MS = 15000
 const BODY_LIMIT_BYTES = 128 * 1024
+const CONSOLE_RESPONSE_LIMIT_BYTES = 8 * 1024 * 1024
+const DEVTOOLS_PATH_LIMIT = 256
 
 export const name = 'dsh-antdigital-credits'
-export const inject = ['webServer', 'credentials']
+export const inject = ['webServer', 'credentials', 'connection']
 
 // --- HTTP helpers ----------------------------------------------------------
 
@@ -40,46 +51,59 @@ function sendJson(res, status, body) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   })
   res.end(payload)
 }
 
+function isJsonContentType(value) {
+  return typeof value === 'string' && value.split(';', 1)[0].trim().toLowerCase() === 'application/json'
+}
+
 function isLocalHostname(name) {
-  const host = String(name).toLowerCase().replace(/^\[|\]$/g, '')
+  let host = String(name).toLowerCase().replace(/^\[|\]$/g, '')
+  const zoneAt = host.indexOf('%')
+  if (zoneAt !== -1) host = host.slice(0, zoneAt)
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice('::ffff:'.length)
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(tail)) host = tail
+  }
   return host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
 }
 
-function authorityHostname(header) {
-  try {
-    return new URL('http://' + header).hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  } catch {
-    return undefined
-  }
+function isLoopbackRemote(req) {
+  const address = req?.socket?.remoteAddress
+  return typeof address === 'string' && address !== '' && isLocalHostname(address)
 }
 
 /**
- * Browser CSRF / DNS-rebinding gate: the request must be addressed to the
- * loopback interface or to the address the socket actually arrived on, and a
- * present Origin must satisfy the same rule. This is not authentication; it is
- * the same boundary the other loopback plugin routes use.
+ * DSH's webServer has no server-wide authentication. Route owners must ask
+ * `connection.admit` for the same browser/API authentication and Host/Origin
+ * trust fence the `/api` bridge uses. Only the owner principal may reach this
+ * plugin's routes; there is deliberately no unauthenticated fallback.
  */
-function requestAllowed(req) {
-  const hostHeader = req.headers?.host
-  if (typeof hostHeader !== 'string' || hostHeader.trim() === '') return false
-  const hostname = authorityHostname(hostHeader.trim())
-  if (hostname === undefined) return false
-  const local = String(req.socket?.localAddress ?? '').toLowerCase().replace(/^\[|\]$/g, '')
-  if (!isLocalHostname(hostname) && !(local !== '' && hostname === local)) return false
-  const origin = req.headers?.origin
-  if (origin === undefined || origin === '') return true
+function authorizeRequest(ctx, req) {
+  let admission
   try {
-    const url = new URL(origin)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-    const originHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
-    return isLocalHostname(originHost) || (local !== '' && originHost === local)
-  } catch {
-    return false
+    admission = ctx.connection.admit(req)
+  } catch (error) {
+    ctx.logger?.warn?.('antdigital-credits: request admission failed', error)
+    return { ok: false, status: 401, code: 'auth-required', message: 'DSH 登录态不可用，请重新打开 DSH 页面' }
   }
+  if (admission !== null && typeof admission === 'object' && 'rejection' in admission) {
+    const status = admission.rejection === 401 ? 401 : 403
+    return status === 401
+      ? { ok: false, status, code: 'auth-required', message: 'DSH 登录态已失效，请重新打开 DSH 页面' }
+      : { ok: false, status, code: 'forbidden', message: '仅允许来自 DSH 页面的请求' }
+  }
+  if (admission?.peer?.principal?.kind !== 'owner') {
+    return { ok: false, status: 403, code: 'owner-required', message: '仅允许 DSH 所有者访问' }
+  }
+  return { ok: true }
+}
+
+function rejectRequest(res, auth) {
+  return sendJson(res, auth.status, { ok: false, code: auth.code, message: auth.message })
 }
 
 function readJsonBody(req) {
@@ -190,6 +214,37 @@ function findTenantId(json) {
   return walk(json, 0)
 }
 
+/**
+ * Read the response body with a size cap so a hostile console answer cannot
+ * balloon Host memory; oversized or unreadable bodies surface as body `null`.
+ */
+async function readBoundedBodyText(response, maxBytes) {
+  const reader = response.body?.getReader?.()
+  if (typeof reader?.read !== 'function') {
+    const text = await response.text()
+    return text.length * 2 > maxBytes ? undefined : text
+  }
+  const chunks = []
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxBytes) {
+      try { await reader.cancel() } catch { /* ignore */ }
+      return undefined
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
+}
+
 async function consoleGet(path, cookie) {
   const response = await fetch(CONSOLE_BASE + path, {
     method: 'GET',
@@ -203,7 +258,7 @@ async function consoleGet(path, cookie) {
   })
   let body = null
   try {
-    const text = await response.text()
+    const text = await readBoundedBodyText(response, CONSOLE_RESPONSE_LIMIT_BYTES)
     if (text) body = JSON.parse(text)
   } catch {
     body = null
@@ -273,6 +328,26 @@ function cookieHeaderFromJar(cookies) {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([cookieName, entry]) => cookieName + '=' + entry.cookie.value)
     .join('; ')
+}
+
+/**
+ * Build the Cookie header from Network.getCookies' answer for the console
+ * URLs. The browser already selected path/secure-appropriate cookies and
+ * returned them in the order it would send them, so keep that order instead of
+ * re-sorting or reading the whole browser cookie jar.
+ */
+function cookieHeaderFromCookies(cookies) {
+  if (!Array.isArray(cookies)) return ''
+  const now = Date.now()
+  const parts = []
+  for (const cookie of cookies) {
+    if (!cookie || typeof cookie.name !== 'string' || typeof cookie.value !== 'string') continue
+    if (cookie.name === '' || cookie.value === '') continue
+    if (!isConsoleCookieDomain(cookie.domain)) continue
+    if (typeof cookie.expires === 'number' && cookie.expires > 0 && cookie.expires * 1000 <= now) continue
+    parts.push(cookie.name + '=' + cookie.value)
+  }
+  return parts.join('; ')
 }
 
 function packagesArray(body) {
@@ -365,21 +440,85 @@ function summarize(overview, packages, balance) {
   return result
 }
 
+let statusCache
+let statusInFlight
+let statusGeneration = 0
+
+function invalidateStatusCache() {
+  statusGeneration += 1
+  statusCache = undefined
+  statusInFlight = undefined
+}
+
+async function readStatus(ctx, fresh = false) {
+  if (!fresh && statusCache !== undefined && Date.now() - statusCache.at < STATUS_CACHE_TTL_MS) {
+    return statusCache.value
+  }
+  // Fresh reads bypass the cache but still share one in-flight fetch, so the
+  // pill and the settings page refreshing together hit the console once.
+  if (statusInFlight !== undefined) return statusInFlight
+  const generation = statusGeneration
+  const request = collectStatus(ctx)
+    .then((value) => {
+      if (generation === statusGeneration) statusCache = { at: Date.now(), value }
+      return value
+    })
+    .finally(() => {
+      if (statusInFlight === request) statusInFlight = undefined
+    })
+  statusInFlight = request
+  return request
+}
+
+function cookieFromRecord(record) {
+  if (record === undefined || record === null || record.kind !== 'grant') return ''
+  if (record.payload === null || typeof record.payload !== 'object' || Array.isArray(record.payload)) return ''
+  return typeof record.payload.cookie === 'string' ? record.payload.cookie : ''
+}
+
+async function readCookie(ctx) {
+  let record
+  try {
+    record = await ctx.credentials.readRecord(COOKIE_RECORD)
+  } catch {
+    record = undefined
+  }
+  const cookie = cookieFromRecord(record)
+  if (cookie !== '') return cookie
+
+  // One-time migration from the old environment-variable-shaped key. Only a
+  // value stored in the local credential file is migrated; an environment
+  // variable with the same name must never be sent to the console.
+  try {
+    const info = await ctx.credentials.describe(LEGACY_COOKIE_REF)
+    if (!info || info.configured !== true || info.source !== 'file') return ''
+    const hit = await ctx.credentials.resolve(LEGACY_COOKIE_REF)
+    if (!hit || hit.source !== 'file' || typeof hit.value !== 'string' || hit.value === '') return ''
+    try {
+      await writeCookie(ctx, hit.value)
+    } catch (error) {
+      ctx.logger?.warn?.('antdigital-credits: legacy cookie migration failed', error)
+    }
+    return hit.value
+  } catch {
+    return ''
+  }
+}
+
+async function writeCookie(ctx, cookie) {
+  await ctx.credentials.modifyRecord(COOKIE_RECORD, async () => ({ kind: 'grant', payload: { cookie } }))
+  try {
+    await ctx.credentials.unset(LEGACY_COOKIE_REF)
+  } catch { /* best effort; the scoped record is now authoritative */ }
+}
+
+async function clearCookie(ctx) {
+  await ctx.credentials.deleteRecord(COOKIE_RECORD)
+  await ctx.credentials.unset(LEGACY_COOKIE_REF)
+}
+
 async function collectStatus(ctx) {
-  let info
-  try {
-    info = await ctx.credentials.describe(COOKIE_REF)
-  } catch {
-    info = undefined
-  }
-  if (!info || info.configured !== true) return { ok: true, configured: false }
-  let hit
-  try {
-    hit = await ctx.credentials.resolve(COOKIE_REF)
-  } catch {
-    hit = undefined
-  }
-  const cookie = hit && typeof hit.value === 'string' ? hit.value : ''
+  const cookie = await readCookie(ctx)
   if (cookie === '') return { ok: true, configured: false }
 
   let user
@@ -388,7 +527,7 @@ async function collectStatus(ctx) {
   } catch {
     return { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
   }
-  if (sessionInvalid(user)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请重新粘贴 Cookie' }
+  if (sessionInvalid(user)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie' }
   if (!user.ok) return { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${user.status}` }
   const tenantId = findTenantId(user.body)
   if (tenantId === '') return { ok: false, configured: true, code: 'no-tenant', message: '控制台账号信息中没有 tenantId' }
@@ -400,7 +539,7 @@ async function collectStatus(ctx) {
   } catch {
     return { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
   }
-  if (sessionInvalid(overview)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请重新粘贴 Cookie' }
+  if (sessionInvalid(overview)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie' }
   if (!overview.ok) return { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${overview.status}` }
 
   let packages = null
@@ -444,6 +583,7 @@ function setLoginState(session, state, code, message) {
     return
   }
   session.finishedAt = Date.now()
+  session.lastCookie = ''
   if (session.pollTimer !== undefined) {
     clearInterval(session.pollTimer)
     session.pollTimer = undefined
@@ -501,15 +641,49 @@ function loginProfileDir() {
   return path.join(base, 'dsh-antdigital-credits', 'browser-profile')
 }
 
+/**
+ * Refuse to recursively delete a path that another process replaced with a
+ * symlink or junction. Only the plugin's own app-data directory and its
+ * `browser-profile` child are ever eligible for deletion.
+ */
+function loginProfilePathCheck() {
+  const profileDir = loginProfileDir()
+  for (const target of [path.dirname(profileDir), profileDir]) {
+    try {
+      if (fs.lstatSync(target).isSymbolicLink()) {
+        return { ok: false, code: 'profile-path-unsafe' }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return { ok: false, code: 'profile-path-unsafe' }
+    }
+  }
+  return { ok: true }
+}
+
 function removeLoginProfile() {
+  const check = loginProfilePathCheck()
+  if (!check.ok) return check
   try {
     fs.rmSync(loginProfileDir(), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
-  } catch { /* best effort */ }
+    return { ok: true }
+  } catch {
+    return { ok: false, code: 'profile-cleanup-failed' }
+  }
+}
+
+/**
+ * The DevToolsActivePort second line must be a plain `/devtools/…` URL path.
+ * Anything else (an `@host` userinfo, a query, whitespace, controls) would let
+ * a tampered port file point the CDP WebSocket at another endpoint.
+ */
+function isDevtoolsPath(value) {
+  return typeof value === 'string'
+    && value.length > 1 && value.length <= DEVTOOLS_PATH_LIMIT
+    && /^\/devtools\/[A-Za-z0-9._/-]+$/.test(value)
 }
 
 /** Small Chrome DevTools Protocol client over the runtime's built-in WebSocket. */
-function connectCdp(wsUrl) {
-  return new Promise((resolve, reject) => {
+function connectCdp(wsUrl) {  return new Promise((resolve, reject) => {
     if (typeof WebSocket !== 'function') {
       reject(new Error('WebSocket is unavailable in this runtime'))
       return
@@ -628,6 +802,7 @@ function stopLoginNow() {
   if (session.child !== undefined && session.exited !== true) {
     try { session.child.kill() } catch { /* ignore */ }
   }
+  session.lastCookie = ''
   loginSession = undefined
 }
 
@@ -637,9 +812,9 @@ async function pollLogin(ctx, session) {
   try {
     const cdp = session.cdp
     if (cdp === undefined) return
-    const result = await cdp.call('Storage.getCookies')
+    const result = await cdp.call('Network.getCookies', { urls: CONSOLE_COOKIE_URLS })
     if (loginSession !== session || session.state !== 'waiting') return
-    const cookie = cookieHeaderFromJar(result && result.cookies)
+    const cookie = cookieHeaderFromCookies(result && result.cookies)
     if (cookie === '') return
     if (cookie === session.lastCookie && Date.now() - session.lastCheckAt < LOGIN_RECHECK_MS) return
     session.lastCookie = cookie
@@ -648,13 +823,14 @@ async function pollLogin(ctx, session) {
     if (loginSession !== session || session.state !== 'waiting') return
     if (!check.ok) return
     try {
-      await ctx.credentials.set(COOKIE_REF, cookie)
+      await writeCookie(ctx, cookie)
     } catch (error) {
       ctx.logger?.warn?.('antdigital-credits: login cookie store failed', error)
       failLogin(ctx, session, 'storage', '无法保存到凭据存储')
       return
     }
     if (loginSession !== session || session.state !== 'waiting') return
+    invalidateStatusCache()
     setLoginState(session, 'success', undefined, undefined)
     void closeLoginBrowser(session)
   } catch (error) {
@@ -682,9 +858,10 @@ async function runLoginSession(ctx, session) {
       if (fs.existsSync(portFile)) {
         const lines = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)
         const parsed = Number.parseInt(lines[0], 10)
-        if (Number.isFinite(parsed) && parsed > 0 && typeof lines[1] === 'string' && lines[1].trim() !== '') {
+        const candidate = typeof lines[1] === 'string' ? lines[1].trim() : undefined
+        if (Number.isFinite(parsed) && parsed > 0 && isDevtoolsPath(candidate)) {
           port = parsed
-          wsPath = lines[1].trim()
+          wsPath = candidate
           break
         }
       }
@@ -707,6 +884,11 @@ async function runLoginSession(ctx, session) {
     return
   }
   session.cdp = cdp
+  try { await cdp.call('Network.enable') } catch { /* Network.getCookies may still work */ }
+  if (loginSession !== session || session.state !== 'starting') {
+    try { cdp.close() } catch { /* ignore */ }
+    return
+  }
   session.state = 'waiting'
   session.lastCookie = ''
   session.lastCheckAt = 0
@@ -748,6 +930,11 @@ async function startLogin(ctx) {
     return { ok: false, code: 'browser-not-found', message: '未找到 Microsoft Edge 或 Google Chrome' }
   }
   const profileDir = loginProfileDir()
+  const profileCheck = loginProfilePathCheck()
+  if (!profileCheck.ok) {
+    setLoginState(session, 'failed', 'profile-path-unsafe', '登录浏览器配置目录不安全')
+    return { ok: false, code: 'profile-path-unsafe', message: '登录浏览器配置目录不安全' }
+  }
   try {
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 })
   } catch {
@@ -755,11 +942,18 @@ async function startLogin(ctx) {
     return { ok: false, code: 'browser-start', message: '无法创建登录浏览器配置目录' }
   }
   session.profileDir = profileDir
+  try {
+    fs.rmSync(path.join(profileDir, 'DevToolsActivePort'), { force: true })
+  } catch {
+    setLoginState(session, 'failed', 'browser-start', '无法清理登录浏览器状态')
+    return { ok: false, code: 'browser-start', message: '无法清理登录浏览器状态' }
+  }
 
   let child
   try {
     child = spawn(executable, [
       '--remote-debugging-port=0',
+      '--remote-debugging-address=127.0.0.1',
       `--user-data-dir=${profileDir}`,
       '--no-first-run',
       '--no-default-browser-check',
@@ -812,6 +1006,14 @@ async function cancelLogin() {
 
 export function apply(ctx) {
   const route = (spec) => ctx.effect(() => ctx.webServer.register(spec))
+  const guard = (req, res) => {
+    const auth = authorizeRequest(ctx, req)
+    if (!auth.ok) {
+      rejectRequest(res, auth)
+      return false
+    }
+    return true
+  }
 
   // A reload or disable must not leave the dedicated login browser running.
   ctx.effect(() => () => { stopLoginNow() })
@@ -820,10 +1022,14 @@ export function apply(ctx) {
     kind: 'exact',
     path: `${ROUTE_BASE}/status`,
     handler: async (req, res) => {
+      if (!guard(req, res)) return
       if (req.method !== 'GET') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 GET' })
-      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      let fresh = false
       try {
-        sendJson(res, 200, { ...(await collectStatus(ctx)), pluginVersion: PLUGIN_VERSION })
+        fresh = new URL(req.url ?? '/', 'http://localhost').searchParams.get('fresh') === '1'
+      } catch { /* treat as a normal cached read */ }
+      try {
+        sendJson(res, 200, { ...(await readStatus(ctx, fresh)), pluginVersion: PLUGIN_VERSION })
       } catch (error) {
         ctx.logger?.warn?.('antdigital-credits: status read failed', error)
         sendJson(res, 500, { ok: false, configured: true, code: 'internal', message: '读取积分失败' })
@@ -835,13 +1041,22 @@ export function apply(ctx) {
     kind: 'exact',
     path: `${ROUTE_BASE}/cookie`,
     handler: async (req, res) => {
+      if (!guard(req, res)) return
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
-      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      if (!isJsonContentType(req.headers?.['content-type'])) {
+        return sendJson(res, 415, { ok: false, code: 'unsupported-media-type', message: '请求必须使用 application/json' })
+      }
       let body
       try {
         body = await readJsonBody(req)
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.message === 'request body too large') {
+          return sendJson(res, 413, { ok: false, code: 'payload-too-large', message: '请求内容过大' })
+        }
         return sendJson(res, 400, { ok: false, code: 'bad-request', message: '请求格式无效' })
+      }
+      if (!Object.prototype.hasOwnProperty.call(body, 'cookie') || typeof body.cookie !== 'string') {
+        return sendJson(res, 400, { ok: false, code: 'bad-request', message: '请求必须包含字符串 cookie 字段' })
       }
       const cookie = normalizeCookie(body.cookie)
       if (loginActive(loginSession)) {
@@ -849,14 +1064,20 @@ export function apply(ctx) {
       }
       if (cookie === '') {
         try {
-          await ctx.credentials.unset(COOKIE_REF)
+          await clearCookie(ctx)
         } catch (error) {
           ctx.logger?.warn?.('antdigital-credits: cookie clear failed', error)
           return sendJson(res, 500, { ok: false, code: 'storage', message: '无法清除已保存的 Cookie' })
         }
+        invalidateStatusCache()
         // Clear the dedicated browser session too, so "Clear Cookie" really signs out.
-        removeLoginProfile()
-        return sendJson(res, 200, { ok: true, configured: false })
+        const profile = removeLoginProfile()
+        return sendJson(res, 200, {
+          ok: true,
+          configured: false,
+          browserDataCleared: profile.ok,
+          ...(profile.ok ? {} : { browserDataCode: profile.code }),
+        })
       }
       if (cookie.length > 64 * 1024 || !cookie.includes('=')) {
         return sendJson(res, 400, { ok: false, code: 'invalid-cookie', message: '请粘贴完整的 Cookie 请求头' })
@@ -864,18 +1085,31 @@ export function apply(ctx) {
       const check = await probeCookie(cookie)
       if (!check.ok) {
         if (check.code === 'network') return sendJson(res, 502, { ok: false, code: 'network', message: '无法连接蚂蚁数科控制台' })
-        if (check.code === 'cookie-invalid') return sendJson(res, 400, { ok: false, code: 'cookie-invalid', message: 'Cookie 无效或已过期，请重新登录控制台后复制' })
+        if (check.code === 'cookie-invalid') return sendJson(res, 400, { ok: false, code: 'cookie-invalid', message: 'Cookie 无效或已过期，请点击一键登录，或重新登录控制台后复制' })
         if (check.code === 'console-error') return sendJson(res, 502, { ok: false, code: 'console-error', message: `控制台返回 HTTP ${check.status}` })
         if (check.code === 'no-tenant') return sendJson(res, 400, { ok: false, code: 'no-tenant', message: '控制台账号信息中没有 tenantId' })
         return sendJson(res, 500, { ok: false, code: 'unexpected', message: '读取控制台账号信息失败' })
       }
+      if (loginActive(loginSession)) {
+        return sendJson(res, 409, { ok: false, code: 'login-active', message: '请先完成或取消一键登录' })
+      }
       try {
-        await ctx.credentials.set(COOKIE_REF, cookie)
+        await writeCookie(ctx, cookie)
       } catch (error) {
         ctx.logger?.warn?.('antdigital-credits: cookie store failed', error)
         return sendJson(res, 500, { ok: false, code: 'storage', message: '无法保存到凭据存储' })
       }
-      return sendJson(res, 200, { ok: true, configured: true })
+      invalidateStatusCache()
+      let profile = undefined
+      if (body.resetLoginProfile === true) profile = removeLoginProfile()
+      return sendJson(res, 200, {
+        ok: true,
+        configured: true,
+        ...(profile === undefined ? {} : {
+          browserDataCleared: profile.ok,
+          ...(profile.ok ? {} : { browserDataCode: profile.code }),
+        }),
+      })
     },
   })
 
@@ -883,8 +1117,11 @@ export function apply(ctx) {
     kind: 'exact',
     path: `${ROUTE_BASE}/login`,
     handler: async (req, res) => {
+      if (!guard(req, res)) return
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
-      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      if (!isLoopbackRemote(req)) {
+        return sendJson(res, 403, { ok: false, code: 'login-local-only', message: '一键登录只允许在运行 DSH 的本机页面使用' })
+      }
       req.resume()
       try {
         const started = await startLogin(ctx)
@@ -901,8 +1138,8 @@ export function apply(ctx) {
     kind: 'exact',
     path: `${ROUTE_BASE}/login/status`,
     handler: (req, res) => {
+      if (!guard(req, res)) return
       if (req.method !== 'GET') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 GET' })
-      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
       return sendJson(res, 200, { ok: true, login: loginSnapshot(loginSession), pluginVersion: PLUGIN_VERSION })
     },
   })
@@ -911,8 +1148,11 @@ export function apply(ctx) {
     kind: 'exact',
     path: `${ROUTE_BASE}/login/cancel`,
     handler: async (req, res) => {
+      if (!guard(req, res)) return
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
-      if (!requestAllowed(req)) return sendJson(res, 403, { ok: false, code: 'host-not-trusted', message: '仅允许本机访问' })
+      if (!isLoopbackRemote(req)) {
+        return sendJson(res, 403, { ok: false, code: 'login-local-only', message: '一键登录只允许在运行 DSH 的本机页面使用' })
+      }
       req.resume()
       try {
         const login = await cancelLogin()
@@ -933,11 +1173,23 @@ export const _internal = {
   formatBalance,
   earliestExpiry,
   packagesArray,
-  requestAllowed,
   sessionInvalid,
   isConsoleCookieDomain,
   cookieHeaderFromJar,
+  cookieHeaderFromCookies,
+  cookieFromRecord,
+  readCookie,
+  writeCookie,
+  clearCookie,
+  readStatus,
+  invalidateStatusCache,
+  authorizeRequest,
+  isLoopbackRemote,
+  isDevtoolsPath,
   browserCandidates,
   findBrowser,
   loginProfileDir,
+  loginProfilePathCheck,
+  removeLoginProfile,
+  credentialKeys: { record: COOKIE_RECORD, legacy: LEGACY_COOKIE_REF },
 }

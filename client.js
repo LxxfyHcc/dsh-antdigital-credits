@@ -3,10 +3,21 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useRef, useState } = React
+    const { useCallback, useEffect, useId, useRef, useState } = React
 
     const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
     const POLL_MS = 5 * 60 * 1000
+
+    function isLocalPage() {
+      const location = globalThis.location
+      if (location === undefined) return false
+      if (location.protocol === 'file:') return true
+      const host = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
+      if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true
+      if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true
+      if (host.startsWith('::ffff:')) return /^127\./.test(host.slice('::ffff:'.length))
+      return false
+    }
 
     // --- locale dictionaries ------------------------------------------------
 
@@ -14,16 +25,29 @@ window.__ModuleLoader__.load({
       'nav.label': '蚂蚁数科 MaaS',
       'title': '蚂蚁数科 MaaS 积分',
       'subtitle': '显示 Token Plan 剩余 Credits 与按量付费余额。',
+      'providerHint': '积分胶囊只在模型提供商为 antdigital 时显示；本插件不配置模型 API。',
       'notConfigured': '尚未配置控制台 Cookie。',
       'loading': '正在读取…',
       'cookieLabel': '控制台 Cookie',
-      'cookieHint': '在已登录 maas.antdigital.com 的浏览器里打开开发者工具 → Network，刷新页面或点开一次控制台请求，然后选中一条 Host 为 maas.antdigital.com 的 XHR/Fetch 请求，右键 → 复制 →「复制请求标头」（或「复制为 cURL」），把整段内容粘贴到这里即可，插件会自动提取其中的 Cookie 行。只粘贴 Cookie 值也可以。Cookie 只保存在本机凭据库，仅发送给 maas.antdigital.com；它随控制台登录态过期，过期后重新粘贴即可。',
+      'cookieStorageNote': 'Cookie 保存在本机凭据库的插件记录中；保存后不会再返回给页面，只由 Host 发送给 maas.antdigital.com。',
+      'cookieHowTo': '如何获取 Cookie',
+      'cookieStep1': '在浏览器登录 maas.antdigital.com 并打开控制台。',
+      'cookieStep2': '按 F12 → Network，刷新页面或点开一次控制台请求，选中一条 Host 为 maas.antdigital.com 的 XHR/Fetch 请求。',
+      'cookieStep3': '右键 → 复制 →「复制请求标头」或「复制为 cURL」，把整段内容粘贴到上面。',
+      'cookieWarning': '不要从 Cookie 详情表格逐项复制，值可能被截断。',
       'cookiePlaceholder': '粘贴 Cookie 值，或整段「复制请求标头」/ cURL 内容',
       'cookiePlaceholderReplace': '已保存 Cookie。粘贴新的 Cookie 可替换它。',
       'save': '保存 Cookie',
       'saving': '保存中…',
+      'showCookie': '显示',
+      'hideCookie': '隐藏',
       'clear': '清除 Cookie',
       'clearing': '清除中…',
+      'confirmClear': '确认清除',
+      'cancel': '取消',
+      'clearConfirmHint': '将删除已保存的 Cookie 和插件专用登录浏览器数据。',
+      'resetLoginOnSave': '同时重置一键登录窗口（推荐）',
+      'resetLoginHint': '避免旧账号在下次一键登录时被自动复用。',
       'refresh': '刷新',
       'refreshing': '刷新中…',
       'remaining': '剩余',
@@ -31,13 +55,19 @@ window.__ModuleLoader__.load({
       'expires': '最早到期',
       'balance': '按量余额',
       'updated': '更新于',
+      'stale': '旧',
+      'staleHint': '上次刷新失败，以下为上次数据。',
       'saved': '已保存并验证通过。',
       'cleared': '已清除保存的 Cookie。',
+      'profileCleanupFailed': '登录窗口数据未能清理。请关闭可能残留的插件登录浏览器窗口后重试。',
       'loadFailed': '读取积分失败，请稍后重试。',
       'saveFailed': '保存 Cookie 失败，请检查后重试。',
       'clearFailed': '清除 Cookie 失败，请稍后重试。',
       'loginTitle': '一键登录',
-      'loginDesc': '无需手动查找 Cookie。点击后会在本机 Edge/Chrome 的独立窗口中打开蚂蚁数科控制台，登录成功后自动读取并保存 Cookie。该窗口的浏览器数据保存在本机，并会随「清除 Cookie」一起清除。',
+      'loginDesc': '无需手动查找 Cookie。点击后会在本机 Edge/Chrome 的独立窗口中打开蚂蚁数科控制台，登录成功后自动读取并保存 Cookie。该窗口的浏览器数据保存在本机，并会随「清除 Cookie」一起清除。第一次使用需要在专用窗口里单独登录一次，不会复用你日常浏览器的登录态；最多等待 10 分钟。',
+      'loginPaused': '登录进行中，保存、清除和刷新暂时不可用。',
+      'remoteLoginNote': '当前为远程访问。一键登录会在运行 DSH 的电脑上打开浏览器，远程看不到该窗口；请手动粘贴 Cookie。',
+      'relogin': '一键重新登录',
       'login': '一键登录',
       'loginStarting': '正在打开登录窗口…',
       'loginWaiting': '请在弹出的浏览器窗口中登录蚂蚁数科控制台。登录成功后会自动保存 Cookie 并关闭窗口。',
@@ -55,36 +85,56 @@ window.__ModuleLoader__.load({
       'expired': '已过期',
       'daysLeft': ' 天后到期',
       'oneDayLeft': ' 天后到期',
-      'errCookieInvalid': '控制台登录态已失效，请重新粘贴 Cookie。',
+      'errCookieInvalid': '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie。',
       'errNetwork': '无法连接蚂蚁数科控制台，请检查网络后重试。',
       'errConsole': '蚂蚁数科控制台返回错误，请稍后重试。',
       'errNoTenant': '控制台账号信息中没有 tenantId，请确认登录了正确的账号。',
       'errUnexpected': '控制台额度接口返回格式异常。',
       'errStorage': '无法保存到本机凭据库。',
-      'errHost': '仅允许从本机访问该插件。',
+      'errHost': '仅允许来自 DSH 页面的请求。',
       'errInternal': '读取积分失败，请稍后重试。',
       'errBadRequest': '请求格式无效。',
       'errInvalidCookie': '请粘贴完整的 Cookie 请求头。',
+      'errPayloadTooLarge': '请求内容过大，请只粘贴包含 Cookie 的那一行。',
       'errBrowserNotFound': '未找到 Microsoft Edge 或 Google Chrome。请安装其中一个后重试，或手动粘贴 Cookie。',
       'errBrowserStart': '无法启动登录浏览器，请稍后重试，或手动粘贴 Cookie。',
       'errLoginTimeout': '等待登录超时，请重试或手动粘贴 Cookie。',
       'errLoginActive': '一键登录尚未结束，请先完成或取消登录。',
+      'errAuthRequired': 'DSH 登录态已失效，请重新打开 DSH 页面。',
+      'errForbidden': '仅允许来自 DSH 页面的请求。',
+      'errOwnerRequired': '仅允许 DSH 所有者访问。',
+      'errLoginLocalOnly': '一键登录只允许在运行 DSH 的本机页面使用；请手动粘贴 Cookie。',
+      'errUnsupportedMediaType': '请求格式不受支持，请刷新 DSH 页面后重试。',
+      'errProfileUnsafe': '登录浏览器配置目录不安全，已拒绝操作。',
     }
 
     const en = {
       'nav.label': 'AntDigital MaaS',
       'title': 'AntDigital MaaS credits',
       'subtitle': 'Shows the Token Plan credits left and the pay-as-you-go balance.',
+      'providerHint': 'The credit pill appears only when the model provider is antdigital; this plugin does not configure model APIs.',
       'notConfigured': 'No console Cookie is configured yet.',
       'loading': 'Loading…',
       'cookieLabel': 'Console Cookie',
-      'cookieHint': 'In a browser signed in to maas.antdigital.com, open Developer Tools → Network, reload the page or trigger a console request, then right-click an XHR/Fetch request whose host is maas.antdigital.com, choose Copy → Copy request headers (or Copy as cURL), and paste the whole text here; the plugin extracts its Cookie line. Pasting only the Cookie value also works. The Cookie is stored in this machine\'s credential store and sent only to maas.antdigital.com. It expires with the console session; paste a new one when it does.',
+      'cookieStorageNote': 'The Cookie is stored in a plugin record in the local credential store; it is never returned to the page and is sent to maas.antdigital.com only by the Host.',
+      'cookieHowTo': 'How to get the Cookie',
+      'cookieStep1': 'Sign in to maas.antdigital.com in a browser and open the console.',
+      'cookieStep2': 'Open F12 → Network, reload the page or trigger a console request, then select an XHR/Fetch request whose host is maas.antdigital.com.',
+      'cookieStep3': 'Right-click → Copy → Copy request headers (or Copy as cURL), and paste the whole text above.',
+      'cookieWarning': 'Do not copy from the Cookie details table; values may be truncated.',
       'cookiePlaceholder': 'Paste the Cookie value, or the whole copied request headers / cURL',
       'cookiePlaceholderReplace': 'A Cookie is saved. Paste a new one to replace it.',
       'save': 'Save Cookie',
       'saving': 'Saving…',
+      'showCookie': 'Show',
+      'hideCookie': 'Hide',
       'clear': 'Clear Cookie',
       'clearing': 'Clearing…',
+      'confirmClear': 'Confirm clear',
+      'cancel': 'Cancel',
+      'clearConfirmHint': 'This removes the saved Cookie and the plugin\'s dedicated login browser data.',
+      'resetLoginOnSave': 'Also reset the one-click login window (recommended)',
+      'resetLoginHint': 'Prevents an old account from being reused by a later one-click login.',
       'refresh': 'Refresh',
       'refreshing': 'Refreshing…',
       'remaining': 'Remaining',
@@ -92,13 +142,19 @@ window.__ModuleLoader__.load({
       'expires': 'Earliest expiry',
       'balance': 'Pay-as-you-go balance',
       'updated': 'Updated',
+      'stale': 'stale',
+      'staleHint': 'The last refresh failed; showing the previous data.',
       'saved': 'Saved and verified.',
       'cleared': 'The saved Cookie was cleared.',
+      'profileCleanupFailed': 'The login window data could not be removed. Close any leftover plugin login browser window and try again.',
       'loadFailed': 'Could not read the credits. Try again shortly.',
       'saveFailed': 'Could not save the Cookie. Check it and try again.',
       'clearFailed': 'Could not clear the Cookie. Try again shortly.',
       'loginTitle': 'One-click login',
-      'loginDesc': 'No need to hunt for the Cookie. This opens the AntDigital console in a dedicated Edge/Chrome window on this machine, then captures and saves the Cookie after you sign in. The window\'s browser data is stored locally and is removed by Clear Cookie.',
+      'loginDesc': 'No need to hunt for the Cookie. This opens the AntDigital console in a dedicated Edge/Chrome window on this machine, then captures and saves the Cookie after you sign in. The window\'s browser data is stored locally and is removed by Clear Cookie. The first use needs a separate sign-in in this dedicated window because your normal browser session is not reused; it waits up to 10 minutes.',
+      'loginPaused': 'Saving, clearing, and refreshing are paused while login is in progress.',
+      'remoteLoginNote': 'This is a remote session. One-click login opens a browser on the machine running DSH, which you cannot see remotely; paste the Cookie manually.',
+      'relogin': 'Sign in again',
       'login': 'One-click login',
       'loginStarting': 'Opening the login window…',
       'loginWaiting': 'Sign in to the AntDigital console in the browser window that opened. After a successful sign-in the Cookie is saved and the window closes automatically.',
@@ -116,20 +172,27 @@ window.__ModuleLoader__.load({
       'expired': 'expired',
       'daysLeft': ' days left',
       'oneDayLeft': ' day left',
-      'errCookieInvalid': 'The console session expired. Paste a fresh Cookie.',
+      'errCookieInvalid': 'The console session expired. Use one-click login, or paste a fresh Cookie.',
       'errNetwork': 'Could not reach the AntDigital console. Check the network and try again.',
       'errConsole': 'The AntDigital console returned an error. Try again shortly.',
       'errNoTenant': 'The console account information has no tenantId. Make sure you signed in to the right account.',
       'errUnexpected': 'The console returned an unexpected credit response.',
       'errStorage': 'Could not save to the local credential store.',
-      'errHost': 'This plugin route is only available from this machine.',
+      'errHost': 'This plugin route only accepts requests from the DSH page.',
       'errInternal': 'Could not read the credits. Try again shortly.',
       'errBadRequest': 'The request was malformed.',
       'errInvalidCookie': 'Paste the complete Cookie request header.',
+      'errPayloadTooLarge': 'The request is too large; paste only the line that contains the Cookie.',
       'errBrowserNotFound': 'Microsoft Edge or Google Chrome was not found. Install one and try again, or paste a Cookie manually.',
       'errBrowserStart': 'Could not start the login browser. Try again shortly, or paste a Cookie manually.',
       'errLoginTimeout': 'Timed out waiting for sign-in. Try again or paste a Cookie manually.',
       'errLoginActive': 'A one-click login is still in progress. Finish or cancel it first.',
+      'errAuthRequired': 'Your DSH session expired. Reopen the DSH page.',
+      'errForbidden': 'This plugin route only accepts requests from the DSH page.',
+      'errOwnerRequired': 'Only the DSH owner may access this plugin.',
+      'errLoginLocalOnly': 'One-click login is only available from the machine running DSH; paste the Cookie manually.',
+      'errUnsupportedMediaType': 'The request format is not supported. Refresh the DSH page and try again.',
+      'errProfileUnsafe': 'The login browser profile path is unsafe; the operation was refused.',
     }
 
     // --- shared status reloaders -------------------------------------------
@@ -137,7 +200,7 @@ window.__ModuleLoader__.load({
     const statusReloaders = new Set()
 
     function refreshAllStatus() {
-      return Promise.allSettled([...statusReloaders].map((reload) => reload()))
+      return Promise.allSettled([...statusReloaders].map((reload) => reload(true)))
     }
 
     // --- request helpers ---------------------------------------------------
@@ -222,14 +285,21 @@ window.__ModuleLoader__.load({
         case 'unexpected': return t('errUnexpected')
         case 'storage': return t('errStorage')
         case 'host-not-trusted': return t('errHost')
+        case 'forbidden': return t('errForbidden')
+        case 'owner-required': return t('errOwnerRequired')
+        case 'auth-required': return t('errAuthRequired')
         case 'internal': return t('errInternal')
         case 'bad-request': return t('errBadRequest')
         case 'invalid-cookie': return t('errInvalidCookie')
+        case 'payload-too-large': return t('errPayloadTooLarge')
+        case 'unsupported-media-type': return t('errUnsupportedMediaType')
         case 'browser-not-found': return t('errBrowserNotFound')
         case 'browser-start': return t('errBrowserStart')
+        case 'profile-path-unsafe': return t('errProfileUnsafe')
         case 'login-timeout': return t('errLoginTimeout')
         case 'login-closed': return t('loginClosed')
         case 'login-active': return t('errLoginActive')
+        case 'login-local-only': return t('errLoginLocalOnly')
         default: return fallback || t('loadFailed')
       }
     }
@@ -238,10 +308,10 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState(undefined)
       const [error, setError] = useState(undefined)
       const mounted = useRef(true)
-      const load = useCallback(async () => {
+      const load = useCallback(async (fresh = false) => {
         if (enabled === false) return
         try {
-          const value = await requestJson('/status')
+          const value = await requestJson(fresh ? '/status?fresh=1' : '/status')
           if (!mounted.current) return
           setStatus(value)
           setError(value && value.ok === false ? { code: value.code, message: value.message } : undefined)
@@ -276,6 +346,7 @@ window.__ModuleLoader__.load({
       '.dsh-antdigital-credits-btn:not(:disabled):hover { filter: brightness(.96); }',
       '.dsh-antdigital-credits-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }',
       '.dsh-antdigital-credits-textarea:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }',
+      '.dsh-antdigital-credits-secret { -webkit-text-security: disc; }',
     ].join('\n')
 
     const S = {
@@ -295,6 +366,13 @@ window.__ModuleLoader__.load({
       muted: { color: 'var(--dsw-alias-label-tertiary)' },
       label: { fontWeight: 500, color: 'var(--dsw-alias-label-primary)' },
       hint: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '12px', lineHeight: '18px' },
+      srOnly: {
+        position: 'absolute', width: '1px', height: '1px', padding: 0, margin: '-1px',
+        overflow: 'hidden', clip: 'rect(0, 0, 0, 0)', whiteSpace: 'nowrap', border: 0,
+      },
+      check: { display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+      details: { color: 'var(--dsw-alias-label-tertiary)', fontSize: '12px', lineHeight: '18px' },
+      steps: { margin: '6px 0 0 18px', padding: 0 },
       textarea: {
         width: '100%', boxSizing: 'border-box', minHeight: '72px', padding: '8px 10px',
         fontFamily: 'inherit', fontSize: '12px', lineHeight: '18px',
@@ -326,8 +404,12 @@ window.__ModuleLoader__.load({
 
     function CreditsSection(props) {
       const t = props.t
+      const localPage = isLocalPage()
       const { status, error } = useStatus(true)
       const [draft, setDraft] = useState('')
+      const [showCookie, setShowCookie] = useState(false)
+      const [resetLoginOnSave, setResetLoginOnSave] = useState(true)
+      const [confirmClear, setConfirmClear] = useState(false)
       const [busy, setBusy] = useState(undefined)
       const [notice, setNotice] = useState(undefined)
       const [actionError, setActionError] = useState(undefined)
@@ -339,6 +421,7 @@ window.__ModuleLoader__.load({
       tRef.current = t
 
       const readLogin = useCallback(async () => {
+        if (localPage === false) return
         try {
           const value = await requestJson('/login/status')
           if (!mounted.current) return
@@ -368,7 +451,7 @@ window.__ModuleLoader__.load({
         } catch {
           // A transient local poll failure leaves the login flow running.
         }
-      }, [])
+      }, [localPage])
 
       useEffect(() => {
         mounted.current = true
@@ -379,20 +462,27 @@ window.__ModuleLoader__.load({
       const loginActive = login !== undefined && login.active === true
 
       useEffect(() => {
-        if (!loginActive) return undefined
+        if (!loginActive || !localPage) return undefined
         const timer = setInterval(() => { void readLogin() }, 1500)
         return () => clearInterval(timer)
-      }, [loginActive, readLogin])
+      }, [loginActive, localPage, readLogin])
 
       const configured = status !== undefined && status.configured === true
       const ok = configured && status.ok === true
+      const statusErrorCode = error !== undefined
+        ? error.code
+        : status !== undefined && status.ok === false
+          ? status.code
+          : undefined
       const statusError = error !== undefined
         ? codeText(t, error.code, error.message)
         : status !== undefined && status.ok === false
           ? codeText(t, status.code, status.message)
           : undefined
+      const stale = ok && statusError !== undefined
       const anyBusy = busy !== undefined
       const locked = anyBusy || loginActive
+      const needRelogin = localPage && !loginActive && statusErrorCode === 'cookie-invalid'
 
       const run = async (kind, action) => {
         if (inFlight.current) return
@@ -440,17 +530,25 @@ window.__ModuleLoader__.load({
         if (draft.trim() === '') return
         return run('saving', async () => {
           setNotice(undefined)
-          await requestJson('/cookie', { method: 'POST', body: { cookie: draft } })
+          const value = await requestJson('/cookie', {
+            method: 'POST',
+            body: { cookie: draft, resetLoginProfile: resetLoginOnSave },
+          })
           setDraft('')
+          setConfirmClear(false)
           setNotice(t('saved'))
+          if (value && value.browserDataCleared === false) setActionError(t('profileCleanupFailed'))
           await refreshAllStatus()
         })
       }
 
       const clear = () => run('clearing', async () => {
         setNotice(undefined)
-        await requestJson('/cookie', { method: 'POST', body: { cookie: '' } })
+        const value = await requestJson('/cookie', { method: 'POST', body: { cookie: '' } })
+        setDraft('')
+        setConfirmClear(false)
         setNotice(t('cleared'))
+        if (value && value.browserDataCleared === false) setActionError(t('profileCleanupFailed'))
         await refreshAllStatus()
       })
 
@@ -468,7 +566,7 @@ window.__ModuleLoader__.load({
               ? h('div', { style: S.row }, t('balance') + ' ' + status.balance.text)
               : null,
             status.plan !== undefined ? h('div', { style: S.muted }, status.plan) : null,
-            h('div', { style: S.muted }, t('updated') + ' ' + new Date(status.checkedAt).toLocaleTimeString()),
+            h('div', { style: S.muted }, t('updated') + ' ' + formatDate(status.checkedAt)),
           )
         : configured
           ? h('div', { style: S.error, role: 'status' }, statusError || t('loadFailed'))
@@ -482,69 +580,122 @@ window.__ModuleLoader__.load({
         h('style', null, CSS),
         h('h2', { style: S.title }, t('title')),
         h('p', { style: S.subtitle }, t('subtitle')),
+        h('div', { style: S.hint }, t('providerHint')),
         h('div', { style: S.card },
-          summary,
-          ok && statusError !== undefined
-            ? h('div', { style: S.error, role: 'status' }, statusError)
+          stale
+            ? h('div', { style: S.error, role: 'status' }, t('staleHint') + (statusError !== undefined ? ' ' + statusError : ''))
             : null,
+          summary,
           h('div', { style: S.actions },
             h('button', {
               type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
               disabled: locked,
               onClick: () => { void refresh() },
             }, busy === 'refreshing' ? t('refreshing') : t('refresh')),
+            needRelogin
+              ? h('button', {
+                  type: 'button', className: 'dsh-antdigital-credits-btn', style: S.primary,
+                  disabled: locked,
+                  onClick: () => { void startLogin() },
+                }, busy === 'login' ? t('loginStarting') : t('relogin'))
+              : null,
           ),
         ),
         notice !== undefined ? h('div', { style: S.ok, role: 'status' }, notice) : null,
         actionError !== undefined ? h('div', { style: S.error, role: 'status' }, actionError) : null,
+        localPage
+          ? h('div', { style: S.card },
+              h('div', { style: S.label }, t('loginTitle')),
+              h('div', { id: 'antdigital-credits-login-desc', style: S.hint }, t('loginDesc')),
+              loginActive ? h('div', { style: S.row, role: 'status' }, t('loginWaiting')) : null,
+              loginActive ? h('div', { style: S.hint }, t('loginPaused')) : null,
+              h('div', { style: S.actions },
+                loginActive
+                  ? h('button', {
+                      type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
+                      disabled: anyBusy,
+                      onClick: () => { void cancelLogin() },
+                    }, busy === 'cancel-login' ? t('loginCancelling') : t('loginCancel'))
+                  : h('button', {
+                      type: 'button', className: 'dsh-antdigital-credits-btn', style: S.primary,
+                      'aria-describedby': 'antdigital-credits-login-desc',
+                      disabled: anyBusy,
+                      onClick: () => { void startLogin() },
+                    }, busy === 'login' ? t('loginStarting') : t('login')),
+              ),
+            )
+          : null,
         h('div', { style: S.card },
-          h('div', { style: S.label }, t('loginTitle')),
-          h('div', { id: 'antdigital-credits-login-desc', style: S.hint }, t('loginDesc')),
-          loginActive ? h('div', { style: S.row, role: 'status' }, t('loginWaiting')) : null,
-          h('div', { style: S.actions },
-            loginActive
-              ? h('button', {
-                  type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
-                  disabled: anyBusy,
-                  onClick: () => { void cancelLogin() },
-                }, busy === 'cancel-login' ? t('loginCancelling') : t('loginCancel'))
-              : h('button', {
-                  type: 'button', className: 'dsh-antdigital-credits-btn', style: S.primary,
-                  'aria-describedby': 'antdigital-credits-login-desc',
-                  disabled: anyBusy,
-                  onClick: () => { void startLogin() },
-                }, busy === 'login' ? t('loginStarting') : t('login')),
-          ),
-        ),
-        h('div', { style: S.card },
+          localPage ? null : h('div', { style: S.hint }, t('remoteLoginNote')),
           h('label', { style: S.label, htmlFor: 'antdigital-credits-cookie' }, t('cookieLabel')),
           h('textarea', {
             id: 'antdigital-credits-cookie',
-            className: 'dsh-antdigital-credits-textarea',
+            className: 'dsh-antdigital-credits-textarea' + (showCookie ? '' : ' dsh-antdigital-credits-secret'),
             style: S.textarea,
             rows: 3,
             value: draft,
             placeholder: configured ? t('cookiePlaceholderReplace') : t('cookiePlaceholder'),
-            'aria-describedby': 'antdigital-credits-cookie-hint',
+            'aria-describedby': 'antdigital-credits-cookie-note',
             spellCheck: false,
             autoComplete: 'off',
             onChange: (event) => { setDraft(event.target.value) },
           }),
-          h('div', { id: 'antdigital-credits-cookie-hint', style: S.hint }, t('cookieHint')),
+          h('div', { id: 'antdigital-credits-cookie-note', style: S.hint }, t('cookieStorageNote')),
+          h('details', { style: S.details },
+            h('summary', null, t('cookieHowTo')),
+            h('ol', { style: S.steps },
+              h('li', null, t('cookieStep1')),
+              h('li', null, t('cookieStep2')),
+              h('li', null, t('cookieStep3')),
+            ),
+            h('div', { style: S.hint }, t('cookieWarning')),
+          ),
+          h('label', { style: S.check, title: t('resetLoginHint') },
+            h('input', {
+              type: 'checkbox',
+              checked: resetLoginOnSave,
+              disabled: locked,
+              onChange: (event) => { setResetLoginOnSave(event.target.checked) },
+            }),
+            t('resetLoginOnSave'),
+          ),
           h('div', { style: S.actions },
             h('button', {
-              type: 'button', className: 'dsh-antdigital-credits-btn', style: S.primary,
+              type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
+              disabled: locked,
+              'aria-pressed': showCookie,
+              onClick: () => { setShowCookie(!showCookie) },
+            }, showCookie ? t('hideCookie') : t('showCookie')),
+            h('button', {
+              type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
               disabled: locked || draft.trim() === '',
               onClick: () => { void save() },
             }, busy === 'saving' ? t('saving') : t('save')),
             configured
-              ? h('button', {
-                  type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
-                  disabled: locked,
-                  onClick: () => { void clear() },
-                }, busy === 'clearing' ? t('clearing') : t('clear'))
+              ? (confirmClear
+                  ? [
+                      h('button', {
+                        key: 'confirm-clear',
+                        type: 'button', className: 'dsh-antdigital-credits-btn',
+                        style: { ...S.secondary, color: 'var(--dsw-alias-label-error)' },
+                        disabled: locked,
+                        onClick: () => { void clear() },
+                      }, busy === 'clearing' ? t('clearing') : t('confirmClear')),
+                      h('button', {
+                        key: 'cancel-clear',
+                        type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
+                        disabled: locked,
+                        onClick: () => { setConfirmClear(false) },
+                      }, t('cancel')),
+                    ]
+                  : h('button', {
+                      type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
+                      disabled: locked,
+                      onClick: () => { setConfirmClear(true) },
+                    }, t('clear')))
               : null,
           ),
+          confirmClear ? h('div', { style: S.error }, t('clearConfirmHint')) : null,
         ),
       )
     }
@@ -571,13 +722,14 @@ window.__ModuleLoader__.load({
     function ComposerCreditsView(props) {
       const t = props.t
       const owned = props.owned === true
+      const detailsId = useId()
       const { status, error } = useStatus(owned)
       if (!owned) return null
       if (status === undefined) {
         if (error === undefined) return null
         const message = codeText(t, error.code, error.message)
         return h('span', {
-          style: S.pill, title: message, 'aria-label': message, role: 'status', 'data-antdigital-credits': 'composer',
+          style: S.pill, title: message + ' · ' + t('providerHint'), 'aria-label': message, role: 'status', 'data-antdigital-credits': 'composer',
         }, t('composerError'))
       }
       const configured = status.configured === true
@@ -587,12 +739,14 @@ window.__ModuleLoader__.load({
         : error !== undefined
           ? codeText(t, error.code, error.message)
           : undefined
+      const stale = ok && error !== undefined
       const expiry = ok && typeof status.credits.expiresAt === 'string' && status.credits.expiresAt !== ''
         ? formatDay(status.credits.expiresAt)
         : undefined
       const label = ok
         ? t('composer') + ' ' + formatNumber(status.credits.remaining)
           + (expiry !== undefined ? ' · ' + t('expiresShort') + ' ' + expiry : '')
+          + (stale ? ' · ' + t('stale') : '')
         : configured
           ? t('composerError')
           : t('composerUnconfigured')
@@ -612,15 +766,18 @@ window.__ModuleLoader__.load({
         }
         if (status.plan !== undefined) parts.push(status.plan)
         if (status.balance !== undefined) parts.push(t('balance') + ' ' + status.balance.text)
-        if (status.checkedAt !== undefined) parts.push(t('updated') + ' ' + new Date(status.checkedAt).toLocaleTimeString())
+        if (status.checkedAt !== undefined) parts.push(t('updated') + ' ' + formatDate(status.checkedAt))
         if (statusError !== undefined) parts.push(statusError)
         title = parts.join(' · ')
       } else {
-        title = statusError || label
+        title = (statusError || label) + ' · ' + t('providerHint')
       }
       return h('span', {
-        style: S.pill, title, 'aria-label': title, role: 'status', 'data-antdigital-credits': 'composer',
-      }, label)
+        style: S.pill, title, tabIndex: 0, 'aria-label': label,
+        'aria-describedby': detailsId, 'data-antdigital-credits': 'composer',
+      }, label,
+        h('span', { id: detailsId, style: S.srOnly }, title),
+        statusError !== undefined ? h('span', { role: 'status', style: S.srOnly }, statusError) : null)
     }
 
     function ComposerCreditsProjection(props) {

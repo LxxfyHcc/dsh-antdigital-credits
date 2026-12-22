@@ -6,7 +6,7 @@
 - 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
 - 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
-- 当前版本：1.2.7
+- 当前版本：1.2.8
 
 > 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
@@ -31,6 +31,8 @@
 - 登录窗口最多等待 10 分钟，超时会自动结束并关闭窗口。
 - 需要本机安装 Edge 或 Chrome。没有安装时请使用手动粘贴 Cookie。
 - 插件不会接触你的密码：登录、短信验证、支付宝扫码等都在浏览器页面里完成。
+- 一键登录只允许在运行 DSH 的本机页面使用；远程访问时请改用手动粘贴 Cookie。浏览器窗口打开在运行 DSH 的电脑上，远程浏览器看不到它。
+- 插件路由要求已登录的 DSH 所有者页面请求；不会接受未认证的本机或远程请求。
 
 ### 2. 手动粘贴 Cookie
 
@@ -55,7 +57,9 @@
 - **套餐**：当前生效套餐的名称；
 - **更新于**：最近一次成功读取的时间。
 
-页面还提供「刷新」按钮，默认每 5 分钟自动刷新一次。
+页面还提供「刷新」按钮，默认每 5 分钟自动刷新一次。Host 端会把 15 秒内的状态请求合并，手动「刷新」会强制读取最新数据。设置页会提示「积分胶囊只在模型提供商为 antdigital 时显示；本插件不配置模型 API」。如果刷新失败但仍有上次数据，会显示「上次刷新失败，以下为上次数据」以及上次成功更新的日期和时间。
+
+Cookie 输入框默认遮盖内容，可点「显示/隐藏」切换；清除 Cookie 需要二次确认。保存手动 Cookie 时可勾选「同时重置一键登录窗口」（默认勾选），避免之后一键登录重新发现旧账号并覆盖当前 Cookie。
 
 ### 4. 输入框积分胶囊
 
@@ -78,13 +82,16 @@
 
 - 没有配置 Cookie：`积分 未配置`；
 - 读取失败：`积分 读取失败`，悬停可看具体错误；
+- 之前有成功数据、但本次刷新失败：保留上次数值并追加 `· 旧`，提示中会说明数据可能已过期；
 - 模型选择器选的不是 `antdigital` 提供商：胶囊不显示；
 - 空白会话尚未手动选择模型时，胶囊按当前模型目录的默认模型判断 provider；默认模型属于 `antdigital` 时也会显示；
-- 控制台没有返回到期信息时：只显示 `积分 <剩余>`，不显示到期日期。
+- 控制台没有返回到期信息时：只显示 `积分 <剩余>`，不显示到期日期；
+- 胶囊可以用键盘聚焦，完整额度信息在无障碍描述中；错误通过独立的隐藏状态区域播报。
 
 ### 5. 自动刷新与语言
 
-- 设置页和输入框胶囊都会在打开时读取一次，然后每 5 分钟刷新一次。
+- 设置页和输入框胶囊都会在打开时读取一次，然后每 5 分钟刷新一次；Host 端会合并 15 秒内的重复状态请求。
+- 刷新失败但已有旧数据时，设置页会标注「上次刷新失败，以下为上次数据」和上次成功时间；胶囊会显示 `· 旧`。
 - 保存或清除 Cookie、一键登录成功、点击设置页「刷新」后，正在显示的设置页和输入框胶囊会立即更新。
 - 界面支持中文和英文，根据 DSH 当前语言显示。
 - 一键登录进行中，设置页会显示登录提示和「取消登录」按钮，并暂时禁用手动保存、清除和刷新，避免操作冲突。
@@ -92,8 +99,9 @@
 ## 环境要求
 
 - DeepSeek Harness，需要支持插件管理页面。
+- 插件路由使用 DSH 自身的浏览器/API 认证并只允许 owner；请从已登录的 DSH 页面使用。不要把 DSH Web 暴露给不可信网络。
 - 蚂蚁数科 MaaS 控制台账号，能登录 `maas.antdigital.com`。只有 API Key、不能登录控制台的情况下无法使用本插件。
-- 一键登录需要本机安装 Microsoft Edge 或 Google Chrome。
+- 一键登录需要本机安装 Microsoft Edge 或 Google Chrome，并且只能在运行 DSH 的本机页面使用；远程访问请手动粘贴 Cookie。
 - 手动粘贴 Cookie 可以使用任意浏览器。
 - 如果要看到输入框积分胶囊，需要自行在 DSH 中配置 provider id 为 `antdigital` 的模型接入。配置步骤见下文「配置 DSH 的 antdigital 模型」。本插件不负责配置模型 API Key。
 - DSH 主机（Host）和你的浏览器都需要能访问 `maas.antdigital.com`。
@@ -234,7 +242,10 @@ release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，�
 
 - 登录卡片会显示「请在弹出的浏览器窗口中登录蚂蚁数科控制台。登录成功后会自动保存 Cookie 并关闭窗口。」；
 - 按钮变为 **取消登录**；
-- 设置页的手动保存、清除和刷新按钮会暂时不可用。
+- 设置页的手动保存、清除和刷新按钮会暂时不可用，页面会说明原因；
+- 登录成功后会自动关闭窗口；取消、超时或关闭窗口也会结束本次登录。
+
+> 一键登录只在运行 DSH 的本机页面显示。通过远程浏览器访问 DSH 时，设置页会隐藏一键登录卡并提示手动粘贴 Cookie；浏览器窗口打开在 DSH 主机上，远程浏览器看不到它。即使通过 SSH 端口转发让地址看起来像 `localhost`，窗口仍然开在 DSH 主机上，这是该功能的固有限制。
 
 第一次登录：
 
@@ -254,7 +265,7 @@ release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，�
 - macOS：`~/Library/Application Support/dsh-antdigital-credits/browser-profile`
 - Linux：`${XDG_CONFIG_HOME:-~/.config}/dsh-antdigital-credits/browser-profile`
 
-这个目录里保存的是蚂蚁数科控制台的浏览器登录态，作用类似普通浏览器保存的 Cookie。点击设置页的 **清除 Cookie** 会同时清理已保存的 Cookie 和这个登录窗口的浏览器数据。
+这个目录里保存的是蚂蚁数科控制台的浏览器登录态，作用类似普通浏览器保存的 Cookie。点击设置页的 **清除 Cookie** 会同时清理已保存的 Cookie 和这个登录窗口的浏览器数据。如果浏览器仍占用该目录导致清理失败，页面会显示提示；请关闭残留的插件登录窗口后重试。
 
 如果找不到 Edge/Chrome、浏览器无法启动、或登录窗口没有弹出：
 
@@ -276,10 +287,12 @@ release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，�
 
 - **不要**从开发者工具的 Cookie 详情表格里逐个复制。表格里的值可能被截断；请使用请求标头或 cURL。
 - 只复制 Cookie 值也可以，只要粘贴内容里包含 `name=value` 形式的 Cookie 即可。
+- 输入框默认遮盖内容，可点「显示/隐藏」切换；保存成功后草稿会清空。
+- 保存手动 Cookie 时默认勾选「同时重置一键登录窗口」，避免之后一键登录重新发现旧账号并覆盖当前 Cookie；如果你仍想保留一键登录窗口的旧登录态，可以取消勾选。
 - 如果你在访问控制台时使用的是代理或特殊网络环境，确保 DSH 主机也能访问 `maas.antdigital.com`。
 - 保存时插件会请求 `userInfo` 校验；如果提示「Cookie 无效或已过期」，重新登录控制台后再复制一次。
 - 保存新的 Cookie 会替换之前保存的 Cookie。
-- 现在已保存 Cookie 时，输入框会显示提示；点「清除 Cookie」可清除本机保存的 Cookie 和登录窗口的浏览器数据。
+- 现在已保存 Cookie 时，输入框会显示提示；点「清除 Cookie」需要再次确认，确认后会清除本机保存的 Cookie 和登录窗口的浏览器数据。
 
 ### 设置页各字段说明
 
@@ -288,12 +301,12 @@ release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，�
 - **最早到期**：当前生效套餐中最早的到期时间。插件优先使用套餐明细中剩余额度大于 0 的套餐的到期时间；没有明细时使用控制台返回的最近到期天数推算。
 - **按量余额**：按量付费余额。控制台没有返回该数据时不显示这一行。
 - **套餐**：当前生效套餐的名称；认不到名称时显示默认的 `Token Plan for Agent`。
-- **更新于**：最近一次成功读取的本地时间。
+- **更新于**：最近一次成功读取的本地日期和时间。
 - **刷新**：立即重新读取，设置页和输入框胶囊一起刷新；等待一键登录期间不可用。
-- **控制台 Cookie**：手动粘贴区域；已保存 Cookie 时占位文字会变化。
-- **保存 Cookie**：校验并保存手动粘贴的内容。
-- **清除 Cookie**：删除本机保存的 Cookie，同时删除一键登录浏览器的配置目录。
-- **一键登录**：启动独立浏览器窗口登录；等待期间显示「取消登录」。
+- **控制台 Cookie**：手动粘贴区域；默认遮盖内容，可点「显示/隐藏」；已保存 Cookie 时占位文字会变化。
+- **保存 Cookie**：校验并保存手动粘贴的内容；默认同时重置一键登录窗口。
+- **清除 Cookie**：删除本机保存的 Cookie，同时尝试删除一键登录浏览器的配置目录；需要二次确认。
+- **一键登录**：启动独立浏览器窗口登录；等待期间显示「取消登录」。远程页面不显示此卡片。
 
 读取失败时，设置页会用文字说明错误，常见的包括：
 
@@ -308,7 +321,8 @@ release 中附带的 `dsh-antdigital-credits-<版本>.tgz` 是 npm 格式包，�
 - 只会在模型选择器当前 provider 为 `antdigital` 时显示。
 - 显示格式：`积分 <剩余> · 到期 <YYYY-MM-DD>`；没有到期信息时只显示 `积分 <剩余>`。
 - 鼠标悬停时，标题中会显示剩余/总量、已用、最早到期完整时间与相对天数、套餐、按量余额和更新时间。
-- 未配置 Cookie 时显示 `积分 未配置`；读取失败时显示 `积分 读取失败`。
+- 未配置 Cookie 时显示 `积分 未配置`；读取失败时显示 `积分 读取失败`；之前有数据但本次刷新失败时保留上次数值并追加 `· 旧`。
+- 悬停或键盘聚焦胶囊可以查看完整详情；键盘用户的可访问描述中包含剩余/总量、已用、到期、套餐、余额、更新时间和错误信息。
 - 如果模型选择器切换到了其他 provider，胶囊会消失；这并不是插件错误。
 - 如果看不到胶囊，请确认：
   1. 当前选中的模型属于 `antdigital` provider（空白会话则看当前模型目录的默认模型）；
@@ -338,12 +352,15 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 隐私与安全
 
-- Cookie 保存在 DSH 的本机凭据库，条目名为 `ANTDIGITAL_CONSOLE_COOKIE`。
+- Cookie 保存在 DSH 本机凭据库的插件记录中，记录名为 `dsh-antdigital-credits/console-cookie`；旧版本使用的 `ANTDIGITAL_CONSOLE_COOKIE` 中由本机凭据文件保存的值会自动迁移，环境变量不再作为 Cookie 来源。
 - Cookie 只由插件的 Host 发送给 `maas.antdigital.com`，不会返回给 DSH 浏览器前端，也不会被本插件发送到其他网站。
-- 一键登录的浏览器配置保存在本机用户目录，包含控制台登录态；点击「清除 Cookie」会删除它。这个目录的作用和普通浏览器记住网站登录类似，请像保护浏览器账号一样保护它。
-- 一键登录期间，插件会通过本机回环地址（`127.0.0.1`）上的临时调试端口读取浏览器 Cookie；登录窗口关闭后会停止。插件只读取 `maas.antdigital.com` 和 `.antdigital.com` 的控制台 Cookie，不会保存其他域名的 SSO Cookie。
+- 插件路由使用 DSH 的 `connection.admit` 做浏览器/API 认证和 Host/Origin 信任检查，只允许 owner principal；未认证、跨源或非 owner 请求会被拒绝。
+- 一键登录的浏览器配置保存在本机用户目录，包含控制台登录态；点击「清除 Cookie」会尝试删除它。这个目录的作用和普通浏览器记住网站登录类似，请像保护浏览器账号一样保护它。
+- 一键登录期间，插件会通过本机回环地址（`127.0.0.1`）上的临时调试端口读取浏览器 Cookie；登录窗口关闭后会停止。调试地址取自插件专用配置目录里的 `DevToolsActivePort` 文件，只接受 `/devtools/…` 形式的本机路径；插件通过控制台 URL 对应的 Cookie 读取登录态，只保留 `maas.antdigital.com` 和 `.antdigital.com` 的控制台 Cookie，不会保存其他域名的 SSO Cookie。调试端口只绑定回环地址，但本机其他进程在登录窗口打开期间仍可连接；该功能仅在本机页面使用。
+- 插件对控制台应答设置 8 MB 大小上限，请求体上限 128 KB（超限返回 413）；Cookie 保存前会先在 Host 侧验证登录态。
+- 额度读取结果缓存 15 秒，保存、清除或登录成功后立即失效；并发的手动刷新会合并为一次控制台请求。
 - 插件不会读取或保存你的控制台密码；登录、短信验证、扫码都由浏览器页面处理。
-- 插件的 Host 路由按本机访问设计，但不能替代 DSH 的账号认证；不要把 DSH Web 暴露在不可信网络。如需远程访问，请先给 DSH 增加访问控制。一键登录会在运行 DSH 的机器上打开浏览器，远程浏览器看不到该窗口。
+- 即使插件路由有鉴权，也不要将 DSH Web 暴露给不可信网络。一键登录会在运行 DSH 的机器上打开浏览器，远程浏览器看不到该窗口；远程访问请手动粘贴 Cookie。
 - 插件不会收集或上传遥测数据。
 - 本插件与蚂蚁数科官方无关；使用控制台接口带来的账号和合规风险请自行评估。
 - 本插件不会读取、修改或上传你配置在 DSH 中的模型 API Key。
@@ -351,7 +368,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 卸载或清理时：
 
 - 建议先在设置页点击「清除 Cookie」，再停用或移除插件。
-- 如果已经移除插件，本机凭据库中的 `ANTDIGITAL_CONSOLE_COOKIE` 和上面的浏览器配置目录可能仍然存在；重新安装插件后可以点击「清除 Cookie」，也可以手动删除该浏览器配置目录。
+- 如果已经移除插件，本机凭据库中的 `dsh-antdigital-credits/console-cookie` 记录和上面的浏览器配置目录可能仍然存在；重新安装插件后可以点击「清除 Cookie」，也可以手动删除该浏览器配置目录。
 - 清除 Cookie 只会清除本机插件保存的 Cookie 和专用浏览器配置，不会退出你在其他浏览器或设备上的控制台登录。
 
 ## 常见问题与排查
@@ -367,7 +384,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 - 按 Ctrl+R 刷新 DSH 页面；
 - 在插件页停用再启用插件；
-- 如果之前安装过旧版本，确认插件目录里的 `package.json` 版本是 `1.2.3`（或更新的版本）。
+- 如果之前安装过旧版本，确认插件目录里的 `package.json` 版本是 `1.2.8`（或更新的版本）。
 
 **点了一键登录，但没有浏览器窗口出现**
 
@@ -451,7 +468,24 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - 等待最多 5 分钟自动刷新；
 - 在设置页点「刷新」；
 - 刚完成一键登录或保存 Cookie 后，插件会自动刷新；
-- 如果数据一直不更新，查看设置页的错误提示。
+- 如果数据一直不更新，查看设置页的错误提示；
+- 胶囊追加 `· 旧` 表示保留的是上次数值，本次刷新失败。
+
+**提示 DSH 登录态已失效，或「仅允许 DSH 所有者访问」**
+
+- 重新打开 DSH 启动时打印的地址，或按 Ctrl+R 刷新已登录的 DSH 页面；
+- 确认使用的是 DSH 所有者页面，而不是非 owner 的共享/API 访问；
+- 插件路由不接受未认证请求，也不接受其他本机端口的跨源请求。
+
+**远程访问时看不到「一键登录」卡片**
+
+- 这是预期行为：一键登录会在运行 DSH 的电脑上打开浏览器，远程浏览器看不到该窗口；
+- 请使用「手动粘贴 Cookie」区域。
+
+**清除 Cookie 后提示登录窗口数据未能清理**
+
+- 关闭可能残留的插件登录浏览器窗口（独立 Edge/Chrome 窗口）后重试；
+- 清除操作已删除已保存的 Cookie；残留的是专用浏览器配置目录。
 
 **清除 Cookie 会退出我其他浏览器里的登录吗？**
 
@@ -459,13 +493,15 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 **切换蚂蚁数科账号**
 
-- 在设置页点「清除 Cookie」，然后重新一键登录或手动粘贴新账号的 Cookie。同一时间只会保存一个账号的 Cookie。
+- 在设置页点「清除 Cookie」（需要二次确认），然后重新一键登录或手动粘贴新账号的 Cookie；
+- 或者保存新 Cookie 时保持「同时重置一键登录窗口」勾选，避免下次一键登录复用旧账号；
+- 同一时间只会保存一个账号的 Cookie。
 
 ## 卸载
 
 1. 打开设置 → 蚂蚁数科 MaaS → 点击「清除 Cookie」，清除本机 Cookie 和插件专用浏览器配置。
 2. 在 DSH 插件页停用或移除插件。
-3. 如果已经提前移除了插件，可以重新安装后清除 Cookie，或手动删除上面的 `browser-profile` 目录；本机凭据库中的 `ANTDIGITAL_CONSOLE_COOKIE` 也建议清理。
+3. 如果已经提前移除了插件，可以重新安装后清除 Cookie，或手动删除上面的 `browser-profile` 目录；本机凭据库中的 `dsh-antdigital-credits/console-cookie` 记录也建议清理。
 4. 本插件不会删除或修改你为模型配置的 provider 和 API Key。
 
 ## 限制与已知问题
@@ -475,7 +511,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - 不支持离线使用；DSH Host 必须能访问 `maas.antdigital.com`。
 - 控制台 Cookie 会过期；过期后需要重新登录，不会自动绕过 SSO 或短信验证。
 - 同一时间只支持一个蚂蚁数科账号的 Cookie。
-- 一键登录依赖本机 Edge/Chrome 及其本地调试接口；在禁用远程调试的环境中可能无法启动。此时请使用手动粘贴。
+- 一键登录依赖本机 Edge/Chrome 及其本地调试接口，并且只能在运行 DSH 的本机页面使用；在禁用远程调试的环境中可能无法启动。远程访问请使用手动粘贴。
 - 一键登录不会复用你日常 Edge/Chrome 的登录态；独立浏览器配置第一次需要单独登录。
 - 输入框胶囊只对 provider 为 `antdigital` 的模型显示；其他 provider 不显示。
 - 最早到期日期来自控制台数据，控制台没有返回时可能只显示剩余 Credits。
@@ -486,7 +522,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 ## 开发与打包
 
 - 本插件是纯 ESM JavaScript，没有运行时 npm 依赖，也不需要构建步骤。
-- `index.js`：Host 端插件，注册 `/plugins/dsh-antdigital-credits/` 下的接口，负责控制台请求、凭据存储和一键登录浏览器流程。
+- `index.js`：Host 端插件，注册 `/plugins/dsh-antdigital-credits/` 下的接口，负责控制台请求、凭据记录存储和一键登录浏览器流程；所有路由通过 `connection.admit` 要求 DSH owner 认证。
 - `client.js`：Web 端界面，注册设置页和输入框胶囊。
 - `locale/zh.json`、`locale/en.json`：插件详情页元数据和界面语言资源。
 - `cordis.patch.yml`：把插件注册到 DSH 的 Loader patch。
@@ -494,11 +530,13 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - `docs/images/`：README 使用的控制台截图。
 - `package.json`：插件清单、导出项、打包文件列表和版本号。
 - 打包：在插件目录执行 `pnpm pack`，会生成 `dsh-antdigital-credits-<版本>.tgz`；发布用的源码 ZIP 可用 `git archive` 生成。
-- 已验证环境：Windows、DSH Desktop 0.2.2-rc.5。一键登录使用 Node 自带的 WebSocket 连接 Edge/Chrome 的 DevTools 调试端口。
+- 测试：在插件目录执行 `npm test`（等价于 `node test/plugin.test.js`），覆盖 Cookie 解析、凭据迁移、路由鉴权和状态缓存。
+- 已验证环境：Windows、DSH Desktop 0.2.2-rc.5。一键登录使用 Node 自带的 WebSocket 连接 Edge/Chrome 的 DevTools 调试端口，并通过 `Network.getCookies` 只读取控制台 URL 对应的 Cookie。
 - 修改插件的 Host 代码后，可能需要重启 DSH；仅修改客户端界面时，刷新页面或切换插件通常即可。
 
 ## 版本记录
 
+- **1.2.8**：Host 路由改用 DSH `connection.admit` 做 owner 认证并拒绝跨源请求；凭据改为插件记录并自动迁移旧值；一键登录仅限本机页面，改用 `Network.getCookies`、清理过期调试端口与浏览器配置，并在手动保存 Cookie 时默认重置登录窗口；增加旧数据标记、Cookie 遮盖/确认、可聚焦胶囊与文档更新。复查加固：`DevToolsActivePort` 路径严格校验、控制台应答 8 MB 上限、请求体超限返回 413、并发手动刷新合并为一次请求。
 - **1.2.7**：设置页的「刷新」现在会同时刷新输入框积分胶囊；手动 Cookie 提示改为选择 XHR/Fetch 请求；补充默认模型和本机访问的文档说明。
 - **1.2.6**：修复空白会话使用默认 `antdigital` 模型时，输入框积分胶囊不显示的问题；胶囊现在按模型目录解析出的当前模型（含默认模型）判断 provider。
 - **1.2.5**：README 增加「邀请有礼」和「我的订阅」两张控制台截图及说明；功能与 1.2.4 相同。
@@ -521,23 +559,24 @@ A DeepSeek Harness (DSH) plugin that shows the AntDigital MaaS Token Plan credit
 - Repository: <https://github.com/LxxfyHcc/dsh-antdigital-credits>
 - Releases: <https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - License: MIT
-- Current version: 1.2.4
+- Current version: 1.2.8
 
 The plugin only reads and displays console data. It does **not** provide model APIs or configure the `antdigital` provider. The composer credit pill appears only when the selected model's provider is `antdigital`.
 
 ### Features
 
-- **One-click login**: opens a dedicated Edge/Chrome window at `https://maas.antdigital.com/console`, lets you sign in through the AntDigital SSO page, then captures only the console cookies, verifies the session, stores the Cookie in the local DSH credential store and closes the window. The dedicated browser profile remembers the sign-in for later logins, so a fresh sign-in is usually needed only after the console session expires. A cancel button and a 10-minute timeout are provided; cancelling does not change the saved Cookie.
-- **Manual Cookie paste**: accepts a bare Cookie value, a `Cookie: ...` line, a whole "Copy request headers" block, a cURL command, or a PowerShell-style `"cookie" = "..."` snippet. The plugin extracts the Cookie, validates it against the console, then saves it.
-- **Settings page**: shows remaining/total Credits, used Credits and percentage when available, the earliest expiry, pay-as-you-go balance when available, the active plan and the last update time. A manual Refresh button is provided and the page refreshes automatically every five minutes.
-- **Composer pill**: when the selected provider is `antdigital`, a pill next to the model picker shows `Credits <remaining> · expires <YYYY-MM-DD>`. Hovering it shows remaining/total, used Credits and percentage, the full earliest-expiry time plus relative days, the plan, the balance and the update time. Without a Cookie it shows "Credits not configured"; on an error it shows "Credits unavailable". It is hidden for other providers.
+- **One-click login**: opens a dedicated Edge/Chrome window at `https://maas.antdigital.com/console`, lets you sign in through the AntDigital SSO page, then captures only the console cookies, verifies the session, stores the Cookie in the local DSH credential record and closes the window. The dedicated browser profile remembers the sign-in for later logins, so a fresh sign-in is usually needed only after the console session expires. A cancel button and a 10-minute timeout are provided; cancelling does not change the saved Cookie. One-click login is available only on the local page running DSH; remote access uses manual Cookie paste.
+- **Manual Cookie paste**: accepts a bare Cookie value, a `Cookie: ...` line, a whole "Copy request headers" block, a cURL command, or a PowerShell-style `"cookie" = "..."` snippet. The plugin extracts the Cookie, validates it against the console, then saves it. The input is masked by default with a show/hide toggle; saving can reset the dedicated login window by default.
+- **Settings page**: shows remaining/total Credits, used Credits and percentage when available, the earliest expiry, pay-as-you-go balance when available, the active plan and the last update time. A manual Refresh button is provided and the page refreshes automatically every five minutes; the Host coalesces requests within 15 seconds. The page states that the composer pill requires provider `antdigital`, and marks old data when a refresh fails. Clear Cookie requires a second confirmation.
+- **Composer pill**: when the selected provider is `antdigital`, a pill next to the model picker shows `Credits <remaining> · expires <YYYY-MM-DD>`. Hovering or focusing it shows remaining/total, used Credits and percentage, the full earliest-expiry time plus relative days, the plan, the balance and the update time. Without a Cookie it shows "Credits not configured"; on an error it shows "Credits unavailable"; if a refresh fails after earlier data, it keeps the values and appends `stale`. It is hidden for other providers.
 - **Languages**: Chinese and English.
 
 ### Requirements
 
 - DeepSeek Harness with the plugin manager.
 - An AntDigital MaaS console account that can sign in to `maas.antdigital.com`. An API key alone is not enough for this plugin.
-- Microsoft Edge or Google Chrome for one-click login; manual Cookie paste works with any browser.
+- Microsoft Edge or Google Chrome for one-click login; manual Cookie paste works with any browser. One-click login is available only on the local page running DSH.
+- Plugin routes use DSH browser/API authentication and allow only the owner; use them from the signed-in DSH page. Do not expose the DSH Web server to untrusted networks.
 - For the composer pill, configure a DSH model provider whose provider id is exactly `antdigital` (see "Configure the DSH antdigital provider" below). This plugin does not configure model providers or API keys.
 - Both the DSH Host and your browser must be able to reach `maas.antdigital.com`.
 - Verified on Windows with DSH Desktop 0.2.2-rc.5. The macOS/Linux one-click browser path is implemented but not tested; use manual Cookie paste if one-click login fails.
@@ -629,20 +668,23 @@ Alternatively, use manual Cookie paste:
 
 The plugin reads the console web endpoints `/onexapi/common/spi/userInfo`, `/api/v1/tenants/<tenantId>/credit/plan/overview`, `/credit/plan/packages` and `/balance`. These are private console APIs and may change.
 
-The Cookie is stored in the local DSH credential store under `ANTDIGITAL_CONSOLE_COOKIE`, sent only to `maas.antdigital.com`, and is never returned to the DSH browser frontend. During one-click login the plugin reads console cookies through a temporary localhost DevTools port, captures only `maas.antdigital.com` / `.antdigital.com` cookies, does not read or store your password, and closes the login window after success, cancellation or timeout. The dedicated browser profile is kept locally (Windows: `%LOCALAPPDATA%\dsh-antdigital-credits\browser-profile`); **Clear Cookie** also removes it. The plugin collects no telemetry and does not touch your model API keys. It is not affiliated with AntDigital. The Host routes are designed for local access and are not a substitute for DSH account authentication; do not expose the DSH Web server to untrusted networks without your own access control. One-click login opens a browser window on the machine running DSH, so a remote browser cannot see it.
+The Cookie is stored in the local DSH credential record `dsh-antdigital-credits/console-cookie`, sent only to `maas.antdigital.com`, and is never returned to the DSH browser frontend. The old `ANTDIGITAL_CONSOLE_COOKIE` value stored in the local credential file is migrated automatically; environment variables are no longer used as a Cookie source. Plugin routes call `connection.admit` for DSH browser/API authentication and the Host/Origin trust fence, and allow only the owner principal. During one-click login the plugin reads console-URL cookies through `Network.getCookies` over a temporary localhost DevTools port whose path is strictly validated, captures only `maas.antdigital.com` / `.antdigital.com` cookies, does not read or store your password, and closes the login window after success, cancellation or timeout. Console responses are capped at 8 MB, request bodies at 128 KB (413 beyond), and concurrent manual refreshes share one console fetch. The dedicated browser profile is kept locally (Windows: `%LOCALAPPDATA%\dsh-antdigital-credits\browser-profile`); **Clear Cookie** also tries to remove it and reports a cleanup failure. The plugin collects no telemetry and does not touch your model API keys. It is not affiliated with AntDigital. Do not expose the DSH Web server to untrusted networks. One-click login opens a browser window on the machine running DSH, so a remote browser cannot see it and remote sessions use manual Cookie paste.
 
 ### Troubleshooting
 
 - **No settings section**: enable the plugin, press Ctrl+R in DSH, or restart DSH.
 - **One-click login does not open a browser**: make sure Edge or Chrome is installed and no previous login window is still running; otherwise use manual Cookie paste.
 - **One-click login never finishes**: confirm you returned to `maas.antdigital.com` after signing in; wait a few seconds; cancel and retry; manual Cookie paste is a fallback.
-- **Cookie invalid / session expired**: sign in again or paste a fresh Cookie.
+- **Cookie invalid / session expired**: use one-click login again, or paste a fresh Cookie.
 - **No composer pill**: the current model's provider (including the catalog default in a blank session) must be exactly `antdigital`; the plugin must be enabled; a Cookie must be saved; refresh DSH if the UI is stale.
-- **Old data**: wait for the five-minute refresh or click Refresh in the settings page.
+- **Old data**: the pill appends `stale` and the settings page says the last refresh failed; wait for the five-minute refresh or click Refresh.
+- **DSH session expired / owner required**: reopen the DSH URL printed at startup or refresh the signed-in DSH page; plugin routes accept only the owner page and refuse cross-origin requests.
+- **No one-click login card on a remote session**: expected; use manual Cookie paste.
+- **Login window data could not be cleared**: close any leftover plugin Edge/Chrome window and try again; the saved Cookie was already cleared.
 - **No `tenantId`**: confirm the account has MaaS/Token Plan access in the console.
 - **Chat reports an invalid API key, unknown model or disallowed model**: check that the Provider ID is exactly `antdigital`, the Base URL is `https://maas-api.antdigital.com/v1`, the API Key is the one from the AntDigital console, and the model ID exactly matches the console's model list (model IDs are case-sensitive; do not enter the display name as the model ID). Save and select the model again.
 - **Console response format changed**: the private endpoints may have changed; check for a newer plugin release and report the issue.
-- **Uninstall**: click Clear Cookie first, then disable/remove the plugin. If you removed the plugin before clearing, the credential and `browser-profile` directory may remain locally.
+- **Uninstall**: click Clear Cookie first, then disable/remove the plugin. If you removed the plugin before clearing, the credential record `dsh-antdigital-credits/console-cookie` and `browser-profile` directory may remain locally.
 
 ### Limitations
 
@@ -650,7 +692,7 @@ The Cookie is stored in the local DSH credential store under `ANTDIGITAL_CONSOLE
 - No usage history, per-key consumption, billing details, notifications or alerts.
 - Requires network access from the DSH Host; cannot work offline.
 - One console account at a time.
-- One-click login requires a local Edge/Chrome with remote debugging available; it cannot bypass SSO, SMS or QR verification.
+- One-click login requires a local Edge/Chrome with remote debugging available and is available only on the local page running DSH; it cannot bypass SSO, SMS or QR verification. Remote sessions use manual Cookie paste.
 - The composer pill is shown only for provider `antdigital`.
 - Earliest expiry comes from console data and may be absent.
 - Verified on Windows only; macOS/Linux one-click login is untested.
