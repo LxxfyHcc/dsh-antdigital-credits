@@ -98,7 +98,7 @@ Cookie 输入框默认遮盖内容，可点「显示/隐藏」切换；清除 Co
 
 ## 环境要求
 
-- DeepSeek Harness，需要支持插件管理页面。
+- DeepSeek Harness 0.2.2-rc.5 或更高版本（`package.json` 已声明 `engines.dsh: ">=0.2.2-rc.5"`；插件路由依赖该版本起提供的 `connection.admit` 路由准入）。
 - 插件路由使用 DSH 自身的浏览器/API 认证并只允许 owner；请从已登录的 DSH 页面使用。不要把 DSH Web 暴露给不可信网络。
 - 蚂蚁数科 MaaS 控制台账号，能登录 `maas.antdigital.com`。只有 API Key、不能登录控制台的情况下无法使用本插件。
 - 一键登录需要本机安装 Microsoft Edge 或 Google Chrome，并且只能在运行 DSH 的本机页面使用；远程访问请手动粘贴 Cookie。
@@ -536,7 +536,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 版本记录
 
-- **1.2.8**：Host 路由改用 DSH `connection.admit` 做 owner 认证并拒绝跨源请求；凭据改为插件记录并自动迁移旧值；一键登录仅限本机页面，改用 `Network.getCookies`、清理过期调试端口与浏览器配置，并在手动保存 Cookie 时默认重置登录窗口；增加旧数据标记、Cookie 遮盖/确认、可聚焦胶囊与文档更新。复查加固：`DevToolsActivePort` 路径严格校验、控制台应答 8 MB 上限、请求体超限返回 413、并发手动刷新合并为一次请求。
+- **1.2.8**：Host 路由改用 DSH `connection.admit` 做 owner 认证并拒绝跨源请求；凭据改为插件记录并自动迁移旧值；一键登录仅限本机页面，改用 `Network.getCookies`、清理过期调试端口与浏览器配置，并在手动保存 Cookie 时默认重置登录窗口；增加旧数据标记、Cookie 遮盖/确认、可聚焦胶囊与文档更新。复查加固：`DevToolsActivePort` 路径严格校验、控制台应答 8 MB 上限、请求体超限返回 413、并发手动刷新合并为一次请求；声明 `engines.dsh: ">=0.2.2-rc.5"` 宿主版本门槛。
 - **1.2.7**：设置页的「刷新」现在会同时刷新输入框积分胶囊；手动 Cookie 提示改为选择 XHR/Fetch 请求；补充默认模型和本机访问的文档说明。
 - **1.2.6**：修复空白会话使用默认 `antdigital` 模型时，输入框积分胶囊不显示的问题；胶囊现在按模型目录解析出的当前模型（含默认模型）判断 provider。
 - **1.2.5**：README 增加「邀请有礼」和「我的订阅」两张控制台截图及说明；功能与 1.2.4 相同。
@@ -573,7 +573,7 @@ The plugin only reads and displays console data. It does **not** provide model A
 
 ### Requirements
 
-- DeepSeek Harness with the plugin manager.
+- DeepSeek Harness 0.2.2-rc.5 or newer (`package.json` declares `engines.dsh: ">=0.2.2-rc.5"`; the routes rely on the `connection.admit` route admission available from that version).
 - An AntDigital MaaS console account that can sign in to `maas.antdigital.com`. An API key alone is not enough for this plugin.
 - Microsoft Edge or Google Chrome for one-click login; manual Cookie paste works with any browser. One-click login is available only on the local page running DSH.
 - Plugin routes use DSH browser/API authentication and allow only the owner; use them from the signed-in DSH page. Do not expose the DSH Web server to untrusted networks.
