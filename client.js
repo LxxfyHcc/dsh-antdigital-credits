@@ -7,17 +7,7 @@ window.__ModuleLoader__.load({
 
     const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
     const POLL_MS = 5 * 60 * 1000
-
-    function isLocalPage() {
-      const location = globalThis.location
-      if (location === undefined) return false
-      if (location.protocol === 'file:') return true
-      const host = String(location.hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
-      if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true
-      if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true
-      if (host.startsWith('::ffff:')) return /^127\./.test(host.slice('::ffff:'.length))
-      return false
-    }
+    const LOGIN_WAIT_TOTAL_MS = 10 * 60 * 1000
 
     // --- locale dictionaries ------------------------------------------------
 
@@ -70,6 +60,9 @@ window.__ModuleLoader__.load({
       'relogin': '一键重新登录',
       'login': '一键登录',
       'loginStarting': '正在打开登录窗口…',
+      'loginStartingState': '正在打开浏览器…',
+      'loginRemaining': '请在弹出的浏览器窗口中完成登录，剩余约 {min} 分钟。',
+      'loginPortFallback': '本次登录使用了兼容模式的调试端口（仅本机回环、随机端口，且只在登录窗口打开期间存在）。',
       'loginWaiting': '请在弹出的浏览器窗口中登录蚂蚁数科控制台。登录成功后会自动保存 Cookie 并关闭窗口。',
       'loginCancel': '取消登录',
       'loginCancelling': '正在取消…',
@@ -77,9 +70,13 @@ window.__ModuleLoader__.load({
       'loginCancelled': '已取消登录。',
       'loginClosed': '登录窗口已关闭，登录未完成。',
       'loginFailed': '一键登录失败。',
+      'useManualCookie': '改用手动粘贴 Cookie',
       'composer': '积分',
       'composerUnconfigured': '积分 未配置',
       'composerError': '积分 读取失败',
+      'detailsTitle': '积分详情',
+      'planLabel': '套餐',
+      'openSettingsHint': '前往 设置 → 蚂蚁数科 MaaS 可以配置 Cookie 或重新登录。',
       'expiresShort': '到期',
       'today': '今天',
       'expired': '已过期',
@@ -157,6 +154,9 @@ window.__ModuleLoader__.load({
       'relogin': 'Sign in again',
       'login': 'One-click login',
       'loginStarting': 'Opening the login window…',
+      'loginStartingState': 'Opening the browser…',
+      'loginRemaining': 'Finish signing in in the opened browser window; about {min} min left.',
+      'loginPortFallback': 'This sign-in used compatibility-mode debugging: a loopback, random port that exists only while the login window is open.',
       'loginWaiting': 'Sign in to the AntDigital console in the browser window that opened. After a successful sign-in the Cookie is saved and the window closes automatically.',
       'loginCancel': 'Cancel login',
       'loginCancelling': 'Cancelling…',
@@ -164,9 +164,13 @@ window.__ModuleLoader__.load({
       'loginCancelled': 'Login cancelled.',
       'loginClosed': 'The login window was closed before sign-in finished.',
       'loginFailed': 'One-click login failed.',
+      'useManualCookie': 'Paste a Cookie manually instead',
       'composer': 'Credits',
       'composerUnconfigured': 'Credits not configured',
       'composerError': 'Credits unavailable',
+      'detailsTitle': 'Credits details',
+      'planLabel': 'Plan',
+      'openSettingsHint': 'Open Settings → AntDigital MaaS to configure the Cookie or sign in again.',
       'expiresShort': 'expires',
       'today': 'today',
       'expired': 'expired',
@@ -398,13 +402,27 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-secondary)',
         fontSize: '12px', whiteSpace: 'nowrap', cursor: 'default',
       },
+      pillWrap: { position: 'relative', display: 'inline-flex' },
+      popover: {
+        position: 'fixed', zIndex: 30, right: '8px', minWidth: '240px', maxWidth: '340px',
+        padding: '10px 12px', borderRadius: '10px',
+        border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)',
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
+        display: 'flex', flexDirection: 'column', gap: '6px',
+        fontSize: '12px', lineHeight: '18px', whiteSpace: 'normal', cursor: 'default', outline: 'none',
+      },
+      popoverTitle: { fontWeight: 600 },
+      popRow: { display: 'flex', gap: '8px', justifyContent: 'space-between' },
+      popLabel: { color: 'var(--dsw-alias-label-tertiary)', flexShrink: 0 },
+      popValue: { color: 'var(--dsw-alias-label-primary)', textAlign: 'right' },
     }
 
     // --- Settings section --------------------------------------------------
 
     function CreditsSection(props) {
       const t = props.t
-      const localPage = isLocalPage()
+      const [hostLocal, setHostLocal] = useState(undefined)
       const { status, error } = useStatus(true)
       const [draft, setDraft] = useState('')
       const [showCookie, setShowCookie] = useState(false)
@@ -421,10 +439,10 @@ window.__ModuleLoader__.load({
       tRef.current = t
 
       const readLogin = useCallback(async () => {
-        if (localPage === false) return
         try {
           const value = await requestJson('/login/status')
           if (!mounted.current) return
+          setHostLocal(value.local === true)
           const next = value && value.login ? value.login : undefined
           if (next === undefined) return
           if (next.active === true) {
@@ -451,7 +469,7 @@ window.__ModuleLoader__.load({
         } catch {
           // A transient local poll failure leaves the login flow running.
         }
-      }, [localPage])
+      }, [])
 
       useEffect(() => {
         mounted.current = true
@@ -462,10 +480,10 @@ window.__ModuleLoader__.load({
       const loginActive = login !== undefined && login.active === true
 
       useEffect(() => {
-        if (!loginActive || !localPage) return undefined
+        if (!loginActive) return undefined
         const timer = setInterval(() => { void readLogin() }, 1500)
         return () => clearInterval(timer)
-      }, [loginActive, localPage, readLogin])
+      }, [loginActive, readLogin])
 
       const configured = status !== undefined && status.configured === true
       const ok = configured && status.ok === true
@@ -482,7 +500,7 @@ window.__ModuleLoader__.load({
       const stale = ok && statusError !== undefined
       const anyBusy = busy !== undefined
       const locked = anyBusy || loginActive
-      const needRelogin = localPage && !loginActive && statusErrorCode === 'cookie-invalid'
+      const needRelogin = hostLocal === true && !loginActive && statusErrorCode === 'cookie-invalid'
 
       const run = async (kind, action) => {
         if (inFlight.current) return
@@ -576,6 +594,18 @@ window.__ModuleLoader__.load({
                 : h('div', { style: S.muted, role: 'status' }, t('loading')))
             : h('div', { style: S.muted, role: 'status' }, t('notConfigured'))
 
+      const focusCookieInput = () => {
+        const el = document.getElementById('antdigital-credits-cookie')
+        if (el) {
+          el.focus()
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        }
+      }
+
+      const loginRemaining = loginActive && login.state === 'waiting' && typeof login.startedAt === 'number'
+        ? Math.max(1, Math.ceil((login.startedAt + LOGIN_WAIT_TOTAL_MS - Date.now()) / 60000))
+        : undefined
+
       return h('div', { style: S.page },
         h('style', null, CSS),
         h('h2', { style: S.title }, t('title')),
@@ -603,12 +633,29 @@ window.__ModuleLoader__.load({
         ),
         notice !== undefined ? h('div', { style: S.ok, role: 'status' }, notice) : null,
         actionError !== undefined ? h('div', { style: S.error, role: 'status' }, actionError) : null,
-        localPage
+        hostLocal === true
           ? h('div', { style: S.card },
               h('div', { style: S.label }, t('loginTitle')),
               h('div', { id: 'antdigital-credits-login-desc', style: S.hint }, t('loginDesc')),
-              loginActive ? h('div', { style: S.row, role: 'status' }, t('loginWaiting')) : null,
+              loginActive
+                ? h('div', { style: S.row, role: 'status' },
+                    login.state === 'starting' ? t('loginStartingState') : t('loginWaiting'))
+                : null,
+              loginRemaining !== undefined
+                ? h('div', { style: S.hint }, t('loginRemaining').replace('{min}', String(loginRemaining)))
+                : null,
+              loginActive && login.transport === 'port'
+                ? h('div', { style: S.hint }, t('loginPortFallback'))
+                : null,
               loginActive ? h('div', { style: S.hint }, t('loginPaused')) : null,
+              !loginActive && login !== undefined && login.state === 'failed'
+                ? h('div', { style: S.actions },
+                    h('button', {
+                      type: 'button', className: 'dsh-antdigital-credits-btn', style: S.secondary,
+                      onClick: focusCookieInput,
+                    }, t('useManualCookie')),
+                  )
+                : null,
               h('div', { style: S.actions },
                 loginActive
                   ? h('button', {
@@ -626,7 +673,7 @@ window.__ModuleLoader__.load({
             )
           : null,
         h('div', { style: S.card },
-          localPage ? null : h('div', { style: S.hint }, t('remoteLoginNote')),
+          hostLocal === false ? h('div', { style: S.hint }, t('remoteLoginNote')) : null,
           h('label', { style: S.label, htmlFor: 'antdigital-credits-cookie' }, t('cookieLabel')),
           h('textarea', {
             id: 'antdigital-credits-cookie',
@@ -723,7 +770,31 @@ window.__ModuleLoader__.load({
       const t = props.t
       const owned = props.owned === true
       const detailsId = useId()
+      const popoverId = useId()
+      const wrapRef = useRef(null)
+      const popoverRef = useRef(null)
+      const [detailsOpen, setDetailsOpen] = useState(false)
       const { status, error } = useStatus(owned)
+      useEffect(() => {
+        if (!detailsOpen) return undefined
+        const onPointerDown = (event) => {
+          if (wrapRef.current && event.target instanceof Node && !wrapRef.current.contains(event.target)) {
+            setDetailsOpen(false)
+          }
+        }
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setDetailsOpen(false)
+        }
+        document.addEventListener('pointerdown', onPointerDown)
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown)
+          document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [detailsOpen])
+      useEffect(() => {
+        if (detailsOpen && popoverRef.current) popoverRef.current.focus()
+      }, [detailsOpen])
       if (!owned) return null
       if (status === undefined) {
         if (error === undefined) return null
@@ -743,6 +814,22 @@ window.__ModuleLoader__.load({
       const expiry = ok && typeof status.credits.expiresAt === 'string' && status.credits.expiresAt !== ''
         ? formatDay(status.credits.expiresAt)
         : undefined
+      const detailRows = []
+      if (ok) {
+        detailRows.push([t('remaining'), formatNumber(status.credits.remaining) + ' / ' + formatNumber(status.credits.total) + ' Credits'])
+        if (status.credits.consumed !== undefined) {
+          let used = formatNumber(status.credits.consumed)
+          if (typeof status.credits.usedPercent === 'number') used += ' (' + status.credits.usedPercent + '%)'
+          detailRows.push([t('used'), used])
+        }
+        if (status.credits.expiresAt !== undefined) {
+          const relative = relativeExpiry(status.credits.expiresAt, t)
+          detailRows.push([t('expires'), formatDate(status.credits.expiresAt) + (relative !== undefined ? ' · ' + relative : '')])
+        }
+        if (status.plan !== undefined) detailRows.push([t('planLabel'), status.plan])
+        if (status.balance !== undefined) detailRows.push([t('balance'), status.balance.text])
+        if (status.checkedAt !== undefined) detailRows.push([t('updated'), formatDate(status.checkedAt)])
+      }
       const label = ok
         ? t('composer') + ' ' + formatNumber(status.credits.remaining)
           + (expiry !== undefined ? ' · ' + t('expiresShort') + ' ' + expiry : '')
@@ -752,32 +839,47 @@ window.__ModuleLoader__.load({
           : t('composerUnconfigured')
       let title
       if (ok) {
-        const parts = [
-          t('remaining') + ' ' + formatNumber(status.credits.remaining) + ' / ' + formatNumber(status.credits.total) + ' Credits',
-        ]
-        if (status.credits.consumed !== undefined) {
-          let used = t('used') + ' ' + formatNumber(status.credits.consumed)
-          if (typeof status.credits.usedPercent === 'number') used += ' (' + status.credits.usedPercent + '%)'
-          parts.push(used)
-        }
-        if (status.credits.expiresAt !== undefined) {
-          const relative = relativeExpiry(status.credits.expiresAt, t)
-          parts.push(t('expires') + ' ' + formatDate(status.credits.expiresAt) + (relative !== undefined ? ' · ' + relative : ''))
-        }
-        if (status.plan !== undefined) parts.push(status.plan)
-        if (status.balance !== undefined) parts.push(t('balance') + ' ' + status.balance.text)
-        if (status.checkedAt !== undefined) parts.push(t('updated') + ' ' + formatDate(status.checkedAt))
+        const parts = detailRows.map(([rowLabel, value]) => rowLabel + ' ' + value)
         if (statusError !== undefined) parts.push(statusError)
         title = parts.join(' · ')
       } else {
         title = (statusError || label) + ' · ' + t('providerHint')
       }
-      return h('span', {
-        style: S.pill, title, tabIndex: 0, 'aria-label': label,
-        'aria-describedby': detailsId, 'data-antdigital-credits': 'composer',
-      }, label,
-        h('span', { id: detailsId, style: S.srOnly }, title),
-        statusError !== undefined ? h('span', { role: 'status', style: S.srOnly }, statusError) : null)
+      const popTop = wrapRef.current?.getBoundingClientRect?.()
+      return h('span', { ref: wrapRef, style: S.pillWrap, 'data-antdigital-credits': 'composer' },
+        h('span', {
+          style: S.pill, title, tabIndex: 0, role: 'button', 'aria-label': label,
+          'aria-expanded': detailsOpen, 'aria-haspopup': 'dialog', 'aria-controls': popoverId,
+          onClick: () => { setDetailsOpen(!detailsOpen) },
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              setDetailsOpen(!detailsOpen)
+            }
+          },
+          'data-antdigital-credits': 'composer',
+        }, label,
+          h('span', { id: detailsId, style: S.srOnly }, title),
+          statusError !== undefined ? h('span', { role: 'status', style: S.srOnly }, statusError) : null),
+        detailsOpen
+          ? h('span', {
+              id: popoverId, ref: popoverRef, role: 'dialog', 'aria-label': t('detailsTitle'),
+              tabIndex: -1,
+              style: {
+                ...S.popover,
+                top: (popTop ? popTop.bottom + 6 : 0) + 'px',
+                right: (popTop ? Math.max(8, (globalThis.innerWidth || 1200) - popTop.right) : 8) + 'px',
+              },
+            },
+              h('div', { style: S.popoverTitle }, t('detailsTitle')),
+              ok
+                ? detailRows.map(([rowLabel, value], index) => h('div', { key: index, style: S.popRow },
+                    h('span', { style: S.popLabel }, rowLabel), h('span', { style: S.popValue }, value)))
+                : h('div', { style: S.popRow }, statusError || label),
+              ok ? null : h('div', { style: { ...S.hint, marginTop: '4px' } }, t('openSettingsHint')),
+            )
+          : null,
+      )
     }
 
     function ComposerCreditsProjection(props) {

@@ -247,12 +247,21 @@ test('remote one-click login is refused without starting a browser', async () =>
   assert.equal(JSON.parse(res.body).code, 'login-local-only')
 })
 
-test('login status is available to the owner', async () => {
+test('login status reports the Host-side local verdict to the owner', async () => {
   const fixture = makeFixture()
-  const res = mockRes()
-  await fixture.handler('/plugins/dsh-antdigital-credits/login/status')(mockReq(), res)
-  assert.equal(res.status, 200)
-  assert.equal(JSON.parse(res.body).login.state, 'idle')
+  const handler = fixture.handler('/plugins/dsh-antdigital-credits/login/status')
+
+  const localRes = mockRes()
+  await handler(mockReq({ remoteAddress: '127.0.0.1' }), localRes)
+  assert.equal(localRes.status, 200)
+  const localBody = JSON.parse(localRes.body)
+  assert.equal(localBody.login.state, 'idle')
+  assert.equal(localBody.local, true)
+
+  const remoteRes = mockRes()
+  await handler(mockReq({ remoteAddress: '192.168.1.20' }), remoteRes)
+  assert.equal(remoteRes.status, 200)
+  assert.equal(JSON.parse(remoteRes.body).local, false)
 })
 
 test('readStatus caches successful reads and fresh bypasses the cache', async () => {
@@ -305,6 +314,78 @@ test('isDevtoolsPath accepts only plain /devtools/ URL paths', () => {
   assert.equal(_internal.isDevtoolsPath('/devtools/browser/x y'), false)
   assert.equal(_internal.isDevtoolsPath(''), false)
   assert.equal(_internal.isDevtoolsPath('/devtools/browser/' + 'x'.repeat(300)), false)
+})
+
+test('pipe spawn uses --remote-debugging-pipe and port spawn stays loopback', () => {
+  assert.deepEqual(
+    _internal.loginSpawnArgs('pipe', 'C:/profiles/x').filter((arg) => arg.startsWith('--remote')),
+    ['--remote-debugging-pipe'],
+  )
+  const portArgs = _internal.loginSpawnArgs('port', 'C:/profiles/x')
+  assert.ok(portArgs.includes('--remote-debugging-port=0'))
+  assert.ok(portArgs.includes('--remote-debugging-address=127.0.0.1'))
+})
+
+test('parsePipeMessages splits NUL-delimited CDP frames across chunks', () => {
+  const frameA = Buffer.from(JSON.stringify({ id: 1, result: { a: 1 } }) + '\0', 'utf8')
+  const frameB = Buffer.from(JSON.stringify({ id: 2 }) + '\0', 'utf8')
+  const first = _internal.parsePipeMessages(Buffer.alloc(0), Buffer.concat([frameA, frameB.subarray(0, 7)]))
+  assert.equal(first.messages.length, 1)
+  assert.equal(JSON.parse(first.messages[0]).id, 1)
+  const second = _internal.parsePipeMessages(first.rest, frameB.subarray(7))
+  assert.equal(second.messages.length, 1)
+  assert.equal(JSON.parse(second.messages[0]).id, 2)
+  assert.equal(second.rest.length, 0)
+  const empty = _internal.parsePipeMessages(second.rest, Buffer.from('\0\0'))
+  assert.equal(empty.messages.length, 0)
+  assert.equal(empty.rest.length, 0)
+})
+
+test('status route throttles rapid fresh reads behind a live cache', async () => {
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (url) => {
+    calls += 1
+    const pathname = new URL(url).pathname
+    if (pathname.endsWith('/onexapi/common/spi/userInfo')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, data: { tenantId: 't1' } }) }
+    }
+    if (pathname.endsWith('/credit/plan/overview')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ data: { totalCredit: 100, totalRemainingCredit: 75, totalConsumedCredit: 25 } }) }
+    }
+    if (pathname.endsWith('/credit/plan/packages')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ data: [] }) }
+    }
+    if (pathname.endsWith('/balance')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ data: { balance: 5, currencyValue: '156' } }) }
+    }
+    throw new Error(`unexpected URL ${url}`)
+  }
+  try {
+    const credentials = fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'a=b' } } })
+    const fixture = makeFixture({ credentials })
+    const handler = fixture.handler('/plugins/dsh-antdigital-credits/status')
+
+    const cold = mockRes()
+    await handler(mockReq({ url: '/status?fresh=1' }), cold)
+    assert.equal(calls, 4)
+    assert.equal(JSON.parse(cold.body).ok, true)
+
+    const throttled = mockRes()
+    await handler(mockReq({ url: '/status?fresh=1' }), throttled)
+    assert.equal(calls, 4)
+    const body = JSON.parse(throttled.body)
+    assert.equal(body.throttled, true)
+    assert.equal(body.credits.remaining, 75)
+
+    _internal.invalidateStatusCache()
+    const again = mockRes()
+    await handler(mockReq({ url: '/status?fresh=1' }), again)
+    assert.equal(calls, 8)
+    assert.equal(JSON.parse(again.body).throttled, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test('cookie route answers 413 when the request body exceeds the limit', async () => {
