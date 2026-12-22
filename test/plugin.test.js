@@ -22,6 +22,7 @@ after(() => {
 
 beforeEach(() => {
   _internal.invalidateStatusCache()
+  _internal.resetConsoleHealth()
 })
 
 function fakeCredentials({ record, legacyFile, legacyEnv } = {}) {
@@ -170,21 +171,32 @@ test('summarize formats credits, plan, expiry and balance', () => {
 test('credential helpers use a scoped record and migrate only a file-backed legacy value', async () => {
   const logger = { warn() {} }
   const recordCreds = fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'r=1' } } })
-  assert.equal(await _internal.readCookie({ credentials: recordCreds, logger }), 'r=1')
+  const recorded = await _internal.readCookie({ credentials: recordCreds, logger })
+  assert.equal(recorded.cookie, 'r=1')
+  assert.equal(recorded.storedAt, undefined)
+
+  const stampedCreds = fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'r=1', storedAt: 42 } } })
+  const stamped = await _internal.readCookie({ credentials: stampedCreds, logger })
+  assert.equal(stamped.cookie, 'r=1')
+  assert.equal(stamped.storedAt, 42)
 
   const fileCreds = fakeCredentials({ legacyFile: 'f=1' })
-  assert.equal(await _internal.readCookie({ credentials: fileCreds, logger }), 'f=1')
-  assert.deepEqual(fileCreds.state.record, { kind: 'grant', payload: { cookie: 'f=1' } })
+  const migrated = await _internal.readCookie({ credentials: fileCreds, logger })
+  assert.equal(migrated.cookie, 'f=1')
+  assert.equal(migrated.storedAt, undefined)
   assert.equal(fileCreds.state.legacyFile, undefined)
+  assert.equal(fileCreds.state.record.payload.cookie, 'f=1')
+  assert.equal(typeof fileCreds.state.record.payload.storedAt, 'number')
 
   const envCreds = fakeCredentials({ legacyEnv: 'env=1' })
-  assert.equal(await _internal.readCookie({ credentials: envCreds, logger }), '')
+  const empty = await _internal.readCookie({ credentials: envCreds, logger })
+  assert.equal(empty.cookie, '')
   assert.equal(envCreds.state.record, undefined)
   assert.equal(envCreds.state.unsetCalls, 0)
 
   const writeCreds = fakeCredentials({ legacyEnv: 'old=1' })
   await _internal.writeCookie({ credentials: writeCreds, logger }, 'w=1')
-  assert.deepEqual(writeCreds.state.record, { kind: 'grant', payload: { cookie: 'w=1' } })
+  assert.deepEqual(writeCreds.state.record, { kind: 'grant', payload: { cookie: 'w=1', storedAt: writeCreds.state.record.payload.storedAt } })
   assert.equal(writeCreds.state.legacyEnv, undefined)
 
   const clearCreds = fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'c=1' } }, legacyFile: 'c=1' })
@@ -453,6 +465,33 @@ test('concurrent fresh status reads share one console fetch', async () => {
     assert.equal(calls, 4)
     assert.equal(left.ok, true)
     assert.equal(right.ok, true)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('collectStatus backs off after repeated console failures', async () => {
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    throw new TypeError('fetch failed')
+  }
+  try {
+    const ctx = { credentials: fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'a=b' } } }), logger: { warn() {} } }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const result = await _internal.readStatus(ctx, true)
+      assert.equal(result.code, 'network')
+    }
+    assert.equal(calls, 3)
+    const replay = await _internal.readStatus(ctx, true)
+    assert.equal(calls, 3)
+    assert.equal(replay.code, 'network')
+    assert.ok(typeof replay.backoffUntil === 'number' && replay.backoffUntil > Date.now())
+    _internal.resetConsoleHealth()
+    const recovered = await _internal.readStatus(ctx, true)
+    assert.equal(calls, 4)
+    assert.equal(recovered.code, 'network')
   } finally {
     globalThis.fetch = originalFetch
   }

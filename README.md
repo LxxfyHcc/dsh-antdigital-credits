@@ -6,7 +6,7 @@
 - 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
 - 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
-- 当前版本：1.3.1
+- 当前版本：1.3.2
 
 > 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
@@ -60,7 +60,7 @@
 - **套餐**：当前生效套餐的名称；
 - **更新于**：最近一次成功读取的时间。
 
-页面还提供「刷新」按钮，默认每 5 分钟自动刷新一次。Host 端会把 15 秒内的状态请求合并，手动「刷新」会强制读取最新数据。设置页会提示「积分胶囊只在模型提供商为 antdigital 时显示；本插件不配置模型 API」。如果刷新失败但仍有上次数据，会显示「上次刷新失败，以下为上次数据」以及上次成功更新的日期和时间。
+页面还提供「刷新」按钮，自动刷新间隔可在设置页调整（关闭 / 1 / 5 / 15 分钟，默认 5 分钟，保存在页面侧）。Host 端会把 15 秒内的状态请求合并，手动「刷新」会强制读取最新数据（2 秒节流）。控制台连续多次不可达时会进入最长 4 分钟的退避，期间直接复用上次的失败结果，不再连续请求。设置页会提示「积分胶囊只在模型提供商为 antdigital 时显示；本插件不配置模型 API」。如果刷新失败但仍有上次数据，会显示「上次刷新失败，以下为上次数据」以及上次成功更新的日期和时间；Cookie 过期时胶囊会变灰并显示「已过期」。
 
 Cookie 输入框默认遮盖内容，可点「显示/隐藏」切换；清除 Cookie 需要二次确认。保存手动 Cookie 时可勾选「同时重置一键登录窗口」（默认勾选），避免之后一键登录重新发现旧账号并覆盖当前 Cookie。
 
@@ -93,7 +93,7 @@ Cookie 输入框默认遮盖内容，可点「显示/隐藏」切换；清除 Co
 
 ### 5. 自动刷新与语言
 
-- 设置页和输入框胶囊都会在打开时读取一次，然后每 5 分钟刷新一次；Host 端会合并 15 秒内的重复状态请求。
+- 设置页和输入框胶囊都会在打开时读取一次，然后按设置的间隔自动刷新（默认 5 分钟，可关闭或调为 1/5/15 分钟）；Host 端会合并 15 秒内的重复状态请求。Cookie 卡片会显示 Cookie 的保存时间。
 - 刷新失败但已有旧数据时，设置页会标注「上次刷新失败，以下为上次数据」和上次成功时间；胶囊会显示 `· 旧`。
 - 保存或清除 Cookie、一键登录成功、点击设置页「刷新」后，正在显示的设置页和输入框胶囊会立即更新。
 - 界面支持中文和英文，根据 DSH 当前语言显示。
@@ -540,6 +540,8 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 版本记录
 
+- **1.3.2**：控制台连续不可达 3 次后进入退避（1→2→4 分钟），期间复用上次失败结果不再连打控制台，任意成功即重置；自动刷新间隔可在设置页调整（关闭/1/5/15 分钟，保存在页面侧）；Cookie 卡片显示保存时间（凭据记录新增 `storedAt`，旧记录兼容）；积分胶囊在登录态过期时变灰、显示「已过期」并带红点标识。
+
 - **1.3.1**：安全加固——创建登录浏览器配置目录后收紧 NTFS ACL（移除继承、仅保留当前用户完全控制）；新增「登录成功后立即清理登录窗口数据」开关（默认关闭，保存在页面侧），开启后每次一键登录成功自动删除专用浏览器数据；`normalizeCookie` 改为逐行解析，消除超长粘贴下的二次回溯风险；新增 GitHub Actions CI（语法检查 + 测试）与 Release 附件 sha256；`removeLoginProfile` 删除前复查符号链接；关键操作（Cookie 存取、登录开始/成功）写入审计日志。
 
 - **1.3.0**：一键登录默认改用 DevTools 调试管道（`--remote-debugging-pipe`，不再监听 TCP 调试端口），管道不可用时自动回退并提示；改用浏览器级 `Storage.getCookies` 读取登录 Cookie（浏览器级连接上不存在 `Network.getCookies`，旧接口仅作回退）；`/status?fresh=1` 加 2 秒节流防止异常 UI 连打控制台；积分胶囊可点击/回车展开详情浮层（剩余、已用、到期、套餐、按量余额、更新时间），未配置或出错时浮层给出引导；登录过程区分「正在打开浏览器」与等待阶段并显示剩余分钟数，回退时提示兼容模式，失败后提供「改用手动粘贴 Cookie」直达按钮；修复 Desktop 页面（`dsh-app://` 自有协议）被客户端误判为远程导致一键登录卡片隐藏的问题——本机判定改由 Host 根据请求来源 socket 给出（`/login/status` 的 `local` 字段）。
@@ -566,7 +568,7 @@ A DeepSeek Harness (DSH) plugin that shows the AntDigital MaaS Token Plan credit
 - Repository: <https://github.com/LxxfyHcc/dsh-antdigital-credits>
 - Releases: <https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - License: MIT
-- Current version: 1.3.1
+- Current version: 1.3.2
 
 The plugin only reads and displays console data. It does **not** provide model APIs or configure the `antdigital` provider. The composer credit pill appears only when the selected model's provider is `antdigital`.
 

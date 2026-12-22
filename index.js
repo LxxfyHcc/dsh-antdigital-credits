@@ -29,7 +29,7 @@ const CONSOLE_COOKIE_URLS = [
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
 const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
 const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.3.1'
+const PLUGIN_VERSION = '1.3.2'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_POLL_MS = 2000
 const LOGIN_RECHECK_MS = 10000
@@ -300,10 +300,19 @@ async function probeCookie(cookie) {
   try {
     user = await consoleGet('/onexapi/common/spi/userInfo', cookie)
   } catch {
+    noteConsoleFailure({ ok: false, code: 'network' })
     return { ok: false, code: 'network' }
   }
-  if (sessionInvalid(user)) return { ok: false, code: 'cookie-invalid' }
-  if (!user.ok) return { ok: false, code: 'console-error', status: user.status }
+  if (sessionInvalid(user)) {
+    noteConsoleReachable()
+    return { ok: false, code: 'cookie-invalid' }
+  }
+  if (!user.ok) {
+    if (user.status >= 500) noteConsoleFailure({ ok: false, code: 'console-error' })
+    else noteConsoleReachable()
+    return { ok: false, code: 'console-error', status: user.status }
+  }
+  noteConsoleReachable()
   const tenantId = findTenantId(user.body)
   if (tenantId === '') return { ok: false, code: 'no-tenant' }
   return { ok: true, tenantId }
@@ -503,32 +512,66 @@ async function readCookie(ctx) {
     record = undefined
   }
   const cookie = cookieFromRecord(record)
-  if (cookie !== '') return cookie
+  if (cookie !== '') {
+    const storedAt = record && typeof record === 'object' && record.payload && typeof record.payload === 'object'
+      && typeof record.payload.storedAt === 'number' ? record.payload.storedAt : undefined
+    return { cookie, storedAt }
+  }
 
   // One-time migration from the old environment-variable-shaped key. Only a
   // value stored in the local credential file is migrated; an environment
   // variable with the same name must never be sent to the console.
   try {
     const info = await ctx.credentials.describe(LEGACY_COOKIE_REF)
-    if (!info || info.configured !== true || info.source !== 'file') return ''
+    if (!info || info.configured !== true || info.source !== 'file') return { cookie: '', storedAt: undefined }
     const hit = await ctx.credentials.resolve(LEGACY_COOKIE_REF)
-    if (!hit || hit.source !== 'file' || typeof hit.value !== 'string' || hit.value === '') return ''
+    if (!hit || hit.source !== 'file' || typeof hit.value !== 'string' || hit.value === '') {
+      return { cookie: '', storedAt: undefined }
+    }
     try {
       await writeCookie(ctx, hit.value)
     } catch (error) {
       ctx.logger?.warn?.('antdigital-credits: legacy cookie migration failed', error)
     }
-    return hit.value
+    return { cookie: hit.value, storedAt: undefined }
   } catch {
-    return ''
+    return { cookie: '', storedAt: undefined }
   }
 }
 
 async function writeCookie(ctx, cookie) {
-  await ctx.credentials.modifyRecord(COOKIE_RECORD, async () => ({ kind: 'grant', payload: { cookie } }))
+  await ctx.credentials.modifyRecord(COOKIE_RECORD, async () => ({ kind: 'grant', payload: { cookie, storedAt: Date.now() } }))
   try {
     await ctx.credentials.unset(LEGACY_COOKIE_REF)
   } catch { /* best effort; the scoped record is now authoritative */ }
+}
+
+// Console health tracking: after repeated unreachable answers the plugin stops
+// hammering the console and replays the last failure until the backoff ends.
+const CONSOLE_BACKOFF_BASE_MS = 60 * 1000
+const CONSOLE_BACKOFF_MAX_MS = 4 * 60 * 1000
+let consoleFailureStreak = 0
+let consoleBackoffUntil = 0
+let consoleLastFailure = undefined
+
+function noteConsoleFailure(value) {
+  consoleFailureStreak += 1
+  if (consoleFailureStreak < 3) return
+  const step = Math.min(consoleFailureStreak - 3, 2)
+  consoleBackoffUntil = Date.now() + Math.min(CONSOLE_BACKOFF_BASE_MS * 2 ** step, CONSOLE_BACKOFF_MAX_MS)
+  consoleLastFailure = value
+}
+
+function noteConsoleReachable() {
+  consoleFailureStreak = 0
+  consoleBackoffUntil = 0
+  consoleLastFailure = undefined
+}
+
+function resetConsoleHealth() {
+  consoleFailureStreak = 0
+  consoleBackoffUntil = 0
+  consoleLastFailure = undefined
 }
 
 async function clearCookie(ctx) {
@@ -537,17 +580,32 @@ async function clearCookie(ctx) {
 }
 
 async function collectStatus(ctx) {
-  const cookie = await readCookie(ctx)
+  if (Date.now() < consoleBackoffUntil && consoleLastFailure !== undefined) {
+    // Console unreachable several times in a row: replay the last failure
+    // instead of another round of console calls until the backoff ends.
+    return { ...consoleLastFailure, backoffUntil: consoleBackoffUntil }
+  }
+  const { cookie, storedAt } = await readCookie(ctx)
   if (cookie === '') return { ok: true, configured: false }
 
   let user
   try {
     user = await consoleGet('/onexapi/common/spi/userInfo', cookie)
   } catch {
-    return { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
+    const failure = { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
+    noteConsoleFailure(failure)
+    return failure
   }
-  if (sessionInvalid(user)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie' }
-  if (!user.ok) return { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${user.status}` }
+  if (sessionInvalid(user)) {
+    noteConsoleReachable()
+    return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie' }
+  }
+  if (!user.ok) {
+    const failure = { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${user.status}` }
+    noteConsoleFailure(failure)
+    return failure
+  }
+  noteConsoleReachable()
   const tenantId = findTenantId(user.body)
   if (tenantId === '') return { ok: false, configured: true, code: 'no-tenant', message: '控制台账号信息中没有 tenantId' }
 
@@ -556,10 +614,20 @@ async function collectStatus(ctx) {
   try {
     overview = await consoleGet(base + '/credit/plan/overview', cookie)
   } catch {
-    return { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
+    const failure = { ok: false, configured: true, code: 'network', message: '无法连接蚂蚁数科控制台' }
+    noteConsoleFailure(failure)
+    return failure
   }
-  if (sessionInvalid(overview)) return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie' }
-  if (!overview.ok) return { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${overview.status}` }
+  if (sessionInvalid(overview)) {
+    noteConsoleReachable()
+    return { ok: false, configured: true, code: 'cookie-invalid', message: '控制台登录态已失效，请点击一键登录，或重新粘贴 Cookie' }
+  }
+  if (!overview.ok) {
+    const failure = { ok: false, configured: true, code: 'console-error', message: `控制台返回 HTTP ${overview.status}` }
+    noteConsoleFailure(failure)
+    return failure
+  }
+  noteConsoleReachable()
 
   let packages = null
   let balance = null
@@ -570,7 +638,9 @@ async function collectStatus(ctx) {
   if (extras[0].status === 'fulfilled' && extras[0].value.ok) packages = extras[0].value
   if (extras[1].status === 'fulfilled' && extras[1].value.ok) balance = extras[1].value
 
-  return summarize(overview, packages, balance)
+  const summary = summarize(overview, packages, balance)
+  if (summary.ok === true && storedAt !== undefined) summary.savedAt = storedAt
+  return summary
 }
 
 // --- One-click console login ------------------------------------------------
@@ -1450,6 +1520,7 @@ export const _internal = {
   spawnLoginBrowser,
   loginSpawnArgs,
   hardenProfileAcl,
+  resetConsoleHealth,
   browserCandidates,
   findBrowser,
   loginProfileDir,

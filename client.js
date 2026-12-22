@@ -6,8 +6,29 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useId, useRef, useState } = React
 
     const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
-    const POLL_MS = 5 * 60 * 1000
+    const POLL_CHOICES = [0, 60000, 300000, 900000]
     const LOGIN_WAIT_TOTAL_MS = 10 * 60 * 1000
+
+    function readStoredPollMs() {
+      try {
+        const raw = Number(globalThis.localStorage?.getItem('antdigital-credits.pollInterval'))
+        return POLL_CHOICES.includes(raw) ? raw : 300000
+      } catch {
+        return 300000
+      }
+    }
+    let pollMs = readStoredPollMs()
+    const pollListeners = new Set()
+    function setPollMs(next) {
+      if (!POLL_CHOICES.includes(next) || next === pollMs) return
+      pollMs = next
+      try { globalThis.localStorage?.setItem('antdigital-credits.pollInterval', String(next)) } catch { /* session-only */ }
+      for (const listener of [...pollListeners]) listener()
+    }
+    const pollStore = {
+      subscribe(listener) { pollListeners.add(listener); return () => { pollListeners.delete(listener) } },
+      get() { return pollMs },
+    }
 
     // --- locale dictionaries ------------------------------------------------
 
@@ -48,6 +69,12 @@ window.__ModuleLoader__.load({
       'stale': '旧',
       'staleHint': '上次刷新失败，以下为上次数据。',
       'saved': '已保存并验证通过。',
+      'savedAt': 'Cookie 已保存于',
+      'pollLabel': '自动刷新',
+      'pollOff': '关闭',
+      'poll1': '1 分钟',
+      'poll5': '5 分钟',
+      'poll15': '15 分钟',
       'cleared': '已清除保存的 Cookie。',
       'profileCleanupFailed': '登录窗口数据未能清理。请关闭可能残留的插件登录浏览器窗口后重试。',
       'loadFailed': '读取积分失败，请稍后重试。',
@@ -144,6 +171,12 @@ window.__ModuleLoader__.load({
       'stale': 'stale',
       'staleHint': 'The last refresh failed; showing the previous data.',
       'saved': 'Saved and verified.',
+      'savedAt': 'Cookie saved at',
+      'pollLabel': 'Auto refresh',
+      'pollOff': 'Off',
+      'poll1': '1 min',
+      'poll5': '5 min',
+      'poll15': '15 min',
       'cleared': 'The saved Cookie was cleared.',
       'profileCleanupFailed': 'The login window data could not be removed. Close any leftover plugin login browser window and try again.',
       'loadFailed': 'Could not read the credits. Try again shortly.',
@@ -313,6 +346,7 @@ window.__ModuleLoader__.load({
     }
 
     function useStatus(enabled) {
+      const pollMs = React.useSyncExternalStore(pollStore.subscribe, pollStore.get)
       const [status, setStatus] = useState(undefined)
       const [error, setError] = useState(undefined)
       const mounted = useRef(true)
@@ -336,13 +370,13 @@ window.__ModuleLoader__.load({
         if (enabled === false) return undefined
         void load()
         statusReloaders.add(load)
-        const timer = setInterval(() => { void load() }, POLL_MS)
+        const timer = pollMs > 0 ? setInterval(() => { void load() }, pollMs) : undefined
         return () => {
           mounted.current = false
           statusReloaders.delete(load)
-          clearInterval(timer)
+          if (timer !== undefined) clearInterval(timer)
         }
-      }, [enabled, load])
+      }, [enabled, load, pollMs])
       return { status, error, reload: load }
     }
 
@@ -405,6 +439,16 @@ window.__ModuleLoader__.load({
         borderRadius: '999px', border: '1px solid var(--dsw-alias-border-l1)',
         background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-secondary)',
         fontSize: '12px', whiteSpace: 'nowrap', cursor: 'default',
+      },
+      pillExpired: { opacity: 0.75 },
+      dot: {
+        width: '6px', height: '6px', borderRadius: '999px', flexShrink: 0,
+        background: 'var(--dsw-alias-label-error)', marginLeft: '6px',
+      },
+      select: {
+        height: '28px', padding: '0 8px', borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)', fontSize: '12px', fontFamily: 'inherit',
       },
       pillWrap: { position: 'relative', display: 'inline-flex' },
       popover: {
@@ -492,6 +536,7 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer)
       }, [loginActive, readLogin])
 
+      const pollMs = React.useSyncExternalStore(pollStore.subscribe, pollStore.get)
       const configured = status !== undefined && status.configured === true
       const ok = configured && status.ok === true
       const statusErrorCode = error !== undefined
@@ -644,6 +689,19 @@ window.__ModuleLoader__.load({
                   onClick: () => { void startLogin() },
                 }, busy === 'login' ? t('loginStarting') : t('relogin'))
               : null,
+            h('label', { style: S.hint, htmlFor: 'antdigital-credits-poll' }, t('pollLabel')),
+            h('select', {
+              id: 'antdigital-credits-poll',
+              className: 'dsh-antdigital-credits-select',
+              style: S.select,
+              value: String(pollMs),
+              onChange: (event) => { setPollMs(Number(event.target.value)) },
+            },
+              h('option', { value: '0' }, t('pollOff')),
+              h('option', { value: '60000' }, t('poll1')),
+              h('option', { value: '300000' }, t('poll5')),
+              h('option', { value: '900000' }, t('poll15')),
+            ),
           ),
         ),
         notice !== undefined ? h('div', { style: S.ok, role: 'status' }, notice) : null,
@@ -712,6 +770,9 @@ window.__ModuleLoader__.load({
             onChange: (event) => { setDraft(event.target.value) },
           }),
           h('div', { id: 'antdigital-credits-cookie-note', style: S.hint }, t('cookieStorageNote')),
+          configured && typeof status?.savedAt === 'number'
+            ? h('div', { style: S.hint }, t('savedAt') + ' ' + formatDate(status.savedAt))
+            : null,
           h('details', { style: S.details },
             h('summary', null, t('cookieHowTo')),
             h('ol', { style: S.steps },
@@ -854,13 +915,16 @@ window.__ModuleLoader__.load({
         if (status.balance !== undefined) detailRows.push([t('balance'), status.balance.text])
         if (status.checkedAt !== undefined) detailRows.push([t('updated'), formatDate(status.checkedAt)])
       }
+      const expired = configured && statusErrorCode === 'cookie-invalid'
       const label = ok
         ? t('composer') + ' ' + formatNumber(status.credits.remaining)
           + (expiry !== undefined ? ' · ' + t('expiresShort') + ' ' + expiry : '')
           + (stale ? ' · ' + t('stale') : '')
-        : configured
-          ? t('composerError')
-          : t('composerUnconfigured')
+        : expired
+          ? t('composer') + ' ' + t('expired')
+          : configured
+            ? t('composerError')
+            : t('composerUnconfigured')
       let title
       if (ok) {
         const parts = detailRows.map(([rowLabel, value]) => rowLabel + ' ' + value)
@@ -872,7 +936,8 @@ window.__ModuleLoader__.load({
       const popTop = wrapRef.current?.getBoundingClientRect?.()
       return h('span', { ref: wrapRef, style: S.pillWrap, 'data-antdigital-credits': 'composer' },
         h('span', {
-          style: S.pill, title, tabIndex: 0, role: 'button', 'aria-label': label,
+          style: expired ? { ...S.pill, opacity: S.pillExpired.opacity } : S.pill,
+          title, tabIndex: 0, role: 'button', 'aria-label': label,
           'aria-expanded': detailsOpen, 'aria-haspopup': 'dialog', 'aria-controls': popoverId,
           onClick: () => { setDetailsOpen(!detailsOpen) },
           onKeyDown: (event) => {
@@ -883,6 +948,7 @@ window.__ModuleLoader__.load({
           },
           'data-antdigital-credits': 'composer',
         }, label,
+          expired || (!ok && configured) ? h('span', { style: S.dot, 'aria-hidden': true }) : null,
           h('span', { id: detailsId, style: S.srOnly }, title),
           statusError !== undefined ? h('span', { role: 'status', style: S.srOnly }, statusError) : null),
         detailsOpen
