@@ -3,6 +3,10 @@
   "version": "1.4.1",
   "description": "Shows AntDigital MaaS Token Plan credits and balance inside DeepSeek Harness, with one-click console login.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LxxfyHcc/dsh-antdigital-credits.git"
+  },
   "engines": {
     "dsh": ">=0.2.2-rc.5 || >=0.3.0-rc.1"
   },
