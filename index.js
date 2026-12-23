@@ -29,7 +29,7 @@ const CONSOLE_COOKIE_URLS = [
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
 const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
 const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.3.3'
+const PLUGIN_VERSION = '1.3.4'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_POLL_MS = 2000
 const LOGIN_RECHECK_MS = 10000
@@ -80,12 +80,22 @@ function isLoopbackRemote(req) {
 }
 
 /**
- * DSH's webServer has no server-wide authentication. Route owners must ask
- * `connection.admit` for the same browser/API authentication and Host/Origin
- * trust fence the `/api` bridge uses. Only the owner principal may reach this
- * plugin's routes; there is deliberately no unauthenticated fallback.
+ * Route owners are responsible for the owner principal check on both host
+ * generations. DSH 0.3.0+ performs source and credential verification for the
+ * route's declared `auth` policy inside WebServer and hands the admitted Peer
+ * to the handler; the plugin then only narrows to the owner principal. On
+ * DSH 0.2.2-rc.5 the webServer has no route-level auth and passes no peer, so
+ * the plugin asks `connection.admit` for the same browser/API authentication
+ * and Host/Origin trust fence the `/api` bridge uses. There is deliberately
+ * no unauthenticated fallback on either generation.
  */
-function authorizeRequest(ctx, req) {
+function authorizeRequest(ctx, req, peer) {
+  if (peer !== undefined) {
+    if (peer?.principal?.kind !== 'owner') {
+      return { ok: false, status: 403, code: 'owner-required', message: '仅允许 DSH 所有者访问' }
+    }
+    return { ok: true }
+  }
   let admission
   try {
     admission = ctx.connection.admit(req)
@@ -1307,9 +1317,9 @@ async function cancelLogin() {
 // --- Plugin entry ----------------------------------------------------------
 
 export function apply(ctx) {
-  const route = (spec) => ctx.effect(() => ctx.webServer.register(spec))
-  const guard = (req, res) => {
-    const auth = authorizeRequest(ctx, req)
+  const route = (spec) => ctx.effect(() => ctx.webServer.register({ ...spec, auth: 'required' }))
+  const guard = (req, res, peer) => {
+    const auth = authorizeRequest(ctx, req, peer)
     if (!auth.ok) {
       rejectRequest(res, auth)
       return false
@@ -1323,8 +1333,8 @@ export function apply(ctx) {
   route({
     kind: 'exact',
     path: `${ROUTE_BASE}/status`,
-    handler: async (req, res) => {
-      if (!guard(req, res)) return
+    handler: async (req, res, peer) => {
+      if (!guard(req, res, peer)) return
       if (req.method !== 'GET') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 GET' })
       let fresh = false
       try {
@@ -1355,8 +1365,8 @@ export function apply(ctx) {
   route({
     kind: 'exact',
     path: `${ROUTE_BASE}/cookie`,
-    handler: async (req, res) => {
-      if (!guard(req, res)) return
+    handler: async (req, res, peer) => {
+      if (!guard(req, res, peer)) return
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
       if (!isJsonContentType(req.headers?.['content-type'])) {
         return sendJson(res, 415, { ok: false, code: 'unsupported-media-type', message: '请求必须使用 application/json' })
@@ -1433,8 +1443,8 @@ export function apply(ctx) {
   route({
     kind: 'exact',
     path: `${ROUTE_BASE}/login`,
-    handler: async (req, res) => {
-      if (!guard(req, res)) return
+    handler: async (req, res, peer) => {
+      if (!guard(req, res, peer)) return
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
       if (!isLoopbackRemote(req)) {
         return sendJson(res, 403, { ok: false, code: 'login-local-only', message: '一键登录只允许在运行 DSH 的本机页面使用' })
@@ -1464,8 +1474,8 @@ export function apply(ctx) {
   route({
     kind: 'exact',
     path: `${ROUTE_BASE}/login/status`,
-    handler: (req, res) => {
-      if (!guard(req, res)) return
+    handler: (req, res, peer) => {
+      if (!guard(req, res, peer)) return
       if (req.method !== 'GET') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 GET' })
       // The Host verdict, not page-origin guessing: Desktop pages live on the
       // `dsh-app://` scheme, so only the request's socket address can decide
@@ -1477,8 +1487,8 @@ export function apply(ctx) {
   route({
     kind: 'exact',
     path: `${ROUTE_BASE}/login/cancel`,
-    handler: async (req, res) => {
-      if (!guard(req, res)) return
+    handler: async (req, res, peer) => {
+      if (!guard(req, res, peer)) return
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: '仅支持 POST' })
       if (!isLoopbackRemote(req)) {
         return sendJson(res, 403, { ok: false, code: 'login-local-only', message: '一键登录只允许在运行 DSH 的本机页面使用' })

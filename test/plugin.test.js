@@ -248,6 +248,41 @@ test('routes require owner authentication before method or body handling', async
   assert.equal(JSON.parse(okRes.body).configured, false)
 })
 
+test('routes declare auth required and accept the 0.3.0 webserver peer', async () => {
+  const fixture = makeFixture()
+  for (const route of fixture.routes) {
+    assert.equal(route.auth, 'required', `route ${route.path} must declare auth`)
+  }
+
+  // 0.3.0: WebServer verified credentials for the auth policy and passes the
+  // admitted peer; the plugin narrows to the owner principal without admit().
+  const ownerRes = mockRes()
+  await fixture.handler('/plugins/dsh-antdigital-credits/status')(
+    mockReq(),
+    ownerRes,
+    { principal: { kind: 'owner' } }
+  )
+  assert.equal(ownerRes.status, 200)
+  assert.equal(JSON.parse(ownerRes.body).configured, false)
+
+  const apiRes = mockRes()
+  await fixture.handler('/plugins/dsh-antdigital-credits/status')(
+    mockReq(),
+    apiRes,
+    { principal: { kind: 'api' } }
+  )
+  assert.equal(apiRes.status, 403)
+  assert.equal(JSON.parse(apiRes.body).code, 'owner-required')
+
+  const missingPrincipal = mockRes()
+  await fixture.handler('/plugins/dsh-antdigital-credits/status')(
+    mockReq(),
+    missingPrincipal,
+    { principal: undefined }
+  )
+  assert.equal(missingPrincipal.status, 403)
+})
+
 test('cookie route rejects non-JSON, missing and malformed bodies, then clears', async () => {
   const credentials = fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'a=b' } } })
   const fixture = makeFixture({ credentials })
