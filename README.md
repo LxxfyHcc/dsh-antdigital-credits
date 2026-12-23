@@ -540,6 +540,8 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 
 ## 版本记录
 
+- **1.4.3**：修复 DSH 沙箱下一键登录失败——桌面端沙箱会把插件 Host 直接 spawn 的子进程降为只读受限令牌，Edge 无法创建专用登录窗口的配置目录（报「无法读取和写入其数据目录」），登录浏览器根本无法启动。现改经 `ctx.subprocess`（宿主自身令牌 + kill-on-close Job）拉起 `login-bridge.cjs` 桥接助手：由它启动 Edge（DevTools 管道不变，仍无任何 TCP 调试端口）、轮询 Cookie 并上报候选值，Host 校验通过后保存并关闭助手。无 UI 变化。
+
 - **1.4.2**：npm 首次发布——package.json 补充 `repository` 字段（npm 页面与市场目录可自动回链 GitHub 仓库），无功能改动；GitHub 发布内容与 1.4.1 相同（仅多此字段）。
 
 - **1.4.1**：修正「最早到期」在套餐余额耗尽时的显示精度——控制台此时只提供相对天数（`nearestExpireDays`），此前直接用「刷新时刻 + N 天」，到期时间的时分秒恰好等于刷新时刻；现归一到该日本地 23:59:59（「该日到期」语义）。套餐有剩余时的精确到期时间戳不受影响。

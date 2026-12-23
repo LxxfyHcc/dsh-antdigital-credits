@@ -6,9 +6,12 @@
  * routes for the Client: `GET /status` reads the Token Plan credit overview,
  * `POST /cookie` validates and stores or clears a pasted Cookie, and
  * `POST /login` starts a dedicated Edge/Chrome window that signs in to the
- * console, captures its Cookie through the Chrome DevTools pipe
+ * console and captures its Cookie through the Chrome DevTools pipe
  * (`--remote-debugging-pipe`; no TCP debugging port is ever opened), verifies
- * it and stores it. The Cookie never travels back to the browser and the
+ * it and stores it. The browser itself is launched by `login-bridge.cjs`, a
+ * helper spawned through `ctx.subprocess`: the DSH sandbox confines children
+ * that plugin Host code spawns directly, so the unrestricted subprocess seam
+ * owns the Edge process tree (the Cookie never travels back to the browser and the
  * console is only ever contacted from the Host. Every route requires an
  * authenticated DSH owner request (declared `auth: 'required'` on DSH 0.3.0+,
  * `ctx.connection.admit()` on 0.2.2-rc.5); there is no unauthenticated
@@ -19,22 +22,17 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const CONSOLE_BASE = 'https://maas.antdigital.com'
 const CONSOLE_LOGIN_URL = CONSOLE_BASE + '/console'
-const CONSOLE_COOKIE_URLS = [
-  CONSOLE_BASE + '/',
-  CONSOLE_LOGIN_URL,
-  CONSOLE_BASE + '/onexapi/common/spi/userInfo',
-]
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
 const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
 const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.4.2'
+const PLUGIN_VERSION = '1.4.3'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
-const LOGIN_POLL_MS = 2000
-const LOGIN_RECHECK_MS = 10000
-const LOGIN_PIPE_PROBE_TIMEOUT_MS = 5000
+/** Bridge helper: Edge launcher + CDP cookie poller, run on the host's own token. */
+const LOGIN_BRIDGE_PATH = fileURLToPath(new URL('./login-bridge.cjs', import.meta.url))
 const STATUS_CACHE_TTL_MS = 15000
 const STATUS_FRESH_THROTTLE_MS = 2000
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -43,7 +41,7 @@ const BODY_LIMIT_BYTES = 128 * 1024
 const CONSOLE_RESPONSE_LIMIT_BYTES = 8 * 1024 * 1024
 
 export const name = 'dsh-antdigital-credits'
-export const inject = ['webServer', 'credentials', 'connection']
+export const inject = ['webServer', 'credentials', 'connection', 'subprocess']
 
 // --- HTTP helpers ----------------------------------------------------------
 
@@ -325,64 +323,6 @@ async function probeCookie(cookie) {
   const tenantId = findTenantId(user.body)
   if (tenantId === '') return { ok: false, code: 'no-tenant' }
   return { ok: true, tenantId }
-}
-
-/**
- * Only cookies a browser would send to maas.antdigital.com: the console's own
- * host-only cookies and cookies for the parent `.antdigital.com` domain. Cookies
- * of unrelated `*.antdigital.com` subdomains must not be replayed to the console.
- */
-function isConsoleCookieDomain(domain) {
-  if (typeof domain !== 'string') return false
-  const normalized = domain.toLowerCase()
-  if (normalized === '.antdigital.com') return true
-  const host = normalized.replace(/^\./, '')
-  return host === 'maas.antdigital.com'
-}
-
-/**
- * Build a Cookie request header from the browser's cookie jar. Only cookies
- * belonging to antdigital.com are kept; duplicate names prefer the longest
- * (most specific) path, and expired entries are dropped.
- */
-function cookieHeaderFromJar(cookies) {
-  if (!Array.isArray(cookies)) return ''
-  const now = Date.now()
-  const byName = new Map()
-  for (const cookie of cookies) {
-    if (!cookie || typeof cookie.name !== 'string' || typeof cookie.value !== 'string') continue
-    if (cookie.name === '' || cookie.value === '') continue
-    if (!isConsoleCookieDomain(cookie.domain)) continue
-    if (typeof cookie.expires === 'number' && cookie.expires > 0 && cookie.expires * 1000 <= now) continue
-    const cookiePath = typeof cookie.path === 'string' && cookie.path !== '' ? cookie.path : '/'
-    const score = cookiePath === '/' ? 100000 : cookiePath.length
-    const previous = byName.get(cookie.name)
-    if (previous === undefined || score > previous.score) byName.set(cookie.name, { cookie, score })
-  }
-  return [...byName.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([cookieName, entry]) => cookieName + '=' + entry.cookie.value)
-    .join('; ')
-}
-
-/**
- * Build the Cookie header from Network.getCookies' answer for the console
- * URLs. The browser already selected path/secure-appropriate cookies and
- * returned them in the order it would send them, so keep that order instead of
- * re-sorting or reading the whole browser cookie jar.
- */
-function cookieHeaderFromCookies(cookies) {
-  if (!Array.isArray(cookies)) return ''
-  const now = Date.now()
-  const parts = []
-  for (const cookie of cookies) {
-    if (!cookie || typeof cookie.name !== 'string' || typeof cookie.value !== 'string') continue
-    if (cookie.name === '' || cookie.value === '') continue
-    if (!isConsoleCookieDomain(cookie.domain)) continue
-    if (typeof cookie.expires === 'number' && cookie.expires > 0 && cookie.expires * 1000 <= now) continue
-    parts.push(cookie.name + '=' + cookie.value)
-  }
-  return parts.join('; ')
 }
 
 function packagesArray(body) {
@@ -689,11 +629,6 @@ function setLoginState(session, state, code, message) {
     return
   }
   session.finishedAt = Date.now()
-  session.lastCookie = ''
-  if (session.pollTimer !== undefined) {
-    clearInterval(session.pollTimer)
-    session.pollTimer = undefined
-  }
   if (session.timeoutTimer !== undefined) {
     clearTimeout(session.timeoutTimer)
     session.timeoutTimer = undefined
@@ -799,168 +734,43 @@ function removeLoginProfile() {
   }
 }
 
-/** Split NUL-delimited CDP pipe messages; leftover bytes come back as `rest`. */
-function parsePipeMessages(buffered, chunk) {
-  const data = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk])
-  const messages = []
-  let start = 0
-  while (true) {
-    const at = data.indexOf(0, start)
-    if (at === -1) break
-    if (at > start) messages.push(data.subarray(start, at).toString('utf8'))
-    start = at + 1
-  }
-  return { messages, rest: start === 0 ? data : (start < data.length ? data.subarray(start) : Buffer.alloc(0)) }
-}
-
-/**
- * Chrome DevTools Protocol client over `--remote-debugging-pipe` stdio fds:
- * requests go to child fd 3, replies arrive on fd 4 as NUL-terminated JSON.
- * The pipes exist as soon as the child spawns, so readiness is decided by the
- * caller's probe call rather than by an open event.
- */
-function connectCdpPipe(child) {
-  const writeStream = child.stdio[3]
-  const readStream = child.stdio[4]
-  if (!writeStream || !readStream) throw new Error('DevTools pipe descriptors are unavailable')
-  const pending = new Map()
-  let nextId = 1
-  let buffered = Buffer.alloc(0)
-  let closed = false
-  const settlePending = (error) => {
-    for (const entry of pending.values()) entry.reject(error)
-    pending.clear()
-  }
-  const destroy = () => {
-    for (const stream of [writeStream, readStream]) {
-      try { stream.destroy() } catch { /* ignore */ }
-    }
-  }
-  readStream.on('data', (chunk) => {
-    const { messages, rest } = parsePipeMessages(buffered, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    buffered = rest
-    for (const text of messages) {
-      let message
-      try { message = JSON.parse(text) } catch { continue }
-      if (message === null || typeof message !== 'object' || typeof message.id !== 'number') continue
-      const entry = pending.get(message.id)
-      if (entry === undefined) continue
-      pending.delete(message.id)
-      if (message.error !== undefined) entry.reject(new Error(message.error.message || 'DevTools call failed'))
-      else entry.resolve(message.result)
-    }
-  })
-  readStream.on('error', () => { closed = true; settlePending(new Error('DevTools connection failed')) })
-  writeStream.on('error', () => { closed = true; settlePending(new Error('DevTools connection failed')) })
-  readStream.on('close', () => { closed = true; settlePending(new Error('DevTools connection closed')) })
-  return {
-    call(method, params = {}) {
-      if (closed) return Promise.reject(new Error('DevTools connection closed'))
-      const id = nextId
-      nextId += 1
-      return new Promise((resolveCall, rejectCall) => {
-        const callTimer = setTimeout(() => {
-          pending.delete(id)
-          rejectCall(new Error('DevTools call timed out'))
-        }, 5000)
-        pending.set(id, {
-          resolve: (value) => { clearTimeout(callTimer); resolveCall(value) },
-          reject: (error) => { clearTimeout(callTimer); rejectCall(error) },
-        })
-        try {
-          writeStream.write(Buffer.from(JSON.stringify({ id, method, params }) + '\0', 'utf8'))
-        } catch (error) {
-          clearTimeout(callTimer)
-          pending.delete(id)
-          rejectCall(error instanceof Error ? error : new Error(String(error)))
-        }
-      })
-    },
-    close() {
-      if (closed) return
-      closed = true
-      destroy()
-    },
-  }
-}
-
 async function closeLoginBrowser(session) {
   if (session.closing === true) return
   session.closing = true
-  const cdp = session.cdp
-  if (cdp !== undefined) {
-    try { await Promise.race([cdp.call('Browser.close'), delay(2000)]) } catch { /* ignore */ }
-    try { cdp.close() } catch { /* ignore */ }
-    session.cdp = undefined
-  }
-  if (session.child !== undefined && session.exited !== true) {
-    await Promise.race([session.exitedPromise, delay(2500)])
-    if (session.exited !== true) {
-      try { session.child.kill() } catch { /* ignore */ }
-      await Promise.race([session.exitedPromise, delay(1000)])
-    }
-  }
+  const handle = session.handle
+  if (handle === undefined) return
+  try { handle.terminate() } catch { /* ignore */ }
+  // The bridge's Edge tree dies with the kill-on-close Job; give the teardown
+  // a bounded wait so a post-success profile wipe sees a quiet directory.
+  await Promise.race([handle.waitForExit().catch(() => {}), delay(3000)])
 }
 
 function stopLoginNow() {
   const session = loginSession
   if (session === undefined) return
   if (loginActive(session)) setLoginState(session, 'cancelled', 'cancelled', '已取消登录')
-  const cdp = session.cdp
-  if (cdp !== undefined) {
-    try { void cdp.call('Browser.close').catch(() => {}) } catch { /* ignore */ }
-    try { cdp.close() } catch { /* ignore */ }
-    session.cdp = undefined
-  }
-  if (session.child !== undefined && session.exited !== true) {
-    try { session.child.kill() } catch { /* ignore */ }
-  }
-  session.lastCookie = ''
+  try { session.handle?.terminate() } catch { /* ignore */ }
   loginSession = undefined
 }
 
-async function pollLogin(ctx, session) {
-  if (loginSession !== session || session.state !== 'waiting' || session.polling === true) return
-  session.polling = true
+/** Validate one bridge-reported Cookie candidate; store it once the console accepts it. */
+async function handleLoginCandidate(ctx, session, cookie) {
+  if (loginSession !== session || session.state !== 'waiting') return
+  const check = await probeCookie(cookie)
+  if (loginSession !== session || session.state !== 'waiting') return
+  if (!check.ok) return
   try {
-    const cdp = session.cdp
-    if (cdp === undefined) return
-    // Browser-level cookie store: `Storage.getCookies` exists on every browser
-    // connection — WebSocket and pipe alike — and needs no domain enable.
-    // `Network.getCookies` is page-scoped on recent Chromium builds (it does
-    // not exist at the browser target) and stays only as a legacy fallback.
-    let result
-    try {
-      result = await cdp.call('Storage.getCookies')
-    } catch {
-      result = await cdp.call('Network.getCookies', { urls: CONSOLE_COOKIE_URLS })
-    }
-    if (loginSession !== session || session.state !== 'waiting') return
-    const cookie = cookieHeaderFromJar(result && result.cookies)
-    if (cookie === '') return
-    if (cookie === session.lastCookie && Date.now() - session.lastCheckAt < LOGIN_RECHECK_MS) return
-    session.lastCookie = cookie
-    session.lastCheckAt = Date.now()
-    const check = await probeCookie(cookie)
-    if (loginSession !== session || session.state !== 'waiting') return
-    if (!check.ok) return
-    try {
-      await writeCookie(ctx, cookie)
-    } catch (error) {
-      ctx.logger?.warn?.('antdigital-credits: login cookie store failed', error)
-      failLogin(ctx, session, 'storage', '无法保存到凭据存储')
-      return
-    }
-    if (loginSession !== session || session.state !== 'waiting') return
-    invalidateStatusCache()
-    ctx.logger?.info?.('antdigital-credits: console cookie stored via one-click login')
-    setLoginState(session, 'success', undefined, undefined)
-    void finishLoginSuccess(ctx, session)
+    await writeCookie(ctx, cookie)
   } catch (error) {
-    ctx.logger?.warn?.('antdigital-credits: login poll failed', error)
-  } finally {
-    session.polling = false
+    ctx.logger?.warn?.('antdigital-credits: login cookie store failed', error)
+    failLogin(ctx, session, 'storage', '无法保存到凭据存储')
+    return
   }
+  if (loginSession !== session || session.state !== 'waiting') return
+  invalidateStatusCache()
+  ctx.logger?.info?.('antdigital-credits: console cookie stored via one-click login')
+  setLoginState(session, 'success', undefined, undefined)
+  void finishLoginSuccess(ctx, session)
 }
 
 /** Close the login browser, then optionally wipe its profile when the caller opted in. */
@@ -978,95 +788,65 @@ function failLogin(ctx, session, code, message) {
   void closeLoginBrowser(session)
 }
 
-function loginSpawnArgs(mode, profileDir) {
-  const baseArgs = [
-    `--user-data-dir=${profileDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-sync',
-    '--window-size=1180,860',
-    '--new-window',
-    CONSOLE_LOGIN_URL,
-  ]
-  return ['--remote-debugging-pipe', ...baseArgs]
-}
-
-function spawnLoginBrowser(executable, profileDir) {
-  return spawn(executable, loginSpawnArgs(profileDir), { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false })
-}
-
-function attachLoginChildHandlers(ctx, session) {
-  const child = session.child
-  child.once('error', (error) => {
-    ctx.logger?.warn?.('antdigital-credits: login browser error', error)
+/** The bridge helper owns the Edge process and its CDP session; the Host consumes its JSON-line events. */
+function attachLoginHandle(ctx, session) {
+  const handle = session.handle
+  let buffered = ''
+  handle.stdout?.setEncoding('utf8')
+  handle.stdout?.on('data', (chunk) => {
+    buffered += chunk
+    for (;;) {
+      const at = buffered.indexOf('\n')
+      if (at === -1) break
+      const line = buffered.slice(0, at).trim()
+      buffered = buffered.slice(at + 1)
+      if (line === '' || loginSession !== session) continue
+      let event
+      try { event = JSON.parse(line) } catch { continue }
+      if (loginSession !== session) return
+      if (event.type === 'ready') {
+        if (session.state === 'starting') setLoginState(session, 'waiting')
+      } else if (event.type === 'candidate' && typeof event.cookie === 'string' && event.cookie !== '') {
+        void handleLoginCandidate(ctx, session, event.cookie)
+      } else if (event.type === 'browser-exit') {
+        if (session.closing !== true && loginActive(session)) {
+          if (session.state === 'starting') failLogin(ctx, session, 'browser-start', '登录浏览器启动失败')
+          else setLoginState(session, 'cancelled', 'login-closed', '登录窗口已关闭，登录未完成')
+        }
+      } else if (event.type === 'error') {
+        const code = typeof event.code === 'string' ? event.code : 'browser-start'
+        const messages = {
+          'pipe-unavailable': '登录浏览器的调试管道不可用，请改用手动粘贴 Cookie',
+          'browser-start': '无法启动登录浏览器',
+        }
+        ctx.logger?.warn?.(`antdigital-credits: login bridge error: ${code}`)
+        failLogin(ctx, session, code, messages[code] ?? '一键登录失败')
+      }
+    }
+  })
+  handle.done.then(() => {
+    if (loginSession !== session || session.closing) return
+    if (loginActive(session)) {
+      if (session.state === 'starting') failLogin(ctx, session, 'browser-start', '登录浏览器启动失败')
+      else setLoginState(session, 'cancelled', 'login-closed', '登录窗口已关闭，登录未完成')
+    }
+  }, (error) => {
+    ctx.logger?.warn?.('antdigital-credits: login helper spawn failed', error)
     if (loginSession === session && loginActive(session)) {
       failLogin(ctx, session, 'browser-start', '无法启动登录浏览器')
     }
   })
-  child.once('exit', () => {
-    session.exited = true
-    if (typeof session.resolveExit === 'function') session.resolveExit()
-    if (loginSession !== session || session.closing) return
-    if (session.state === 'starting') {
-      failLogin(ctx, session, 'browser-start', '登录浏览器启动失败')
-    } else if (session.state === 'waiting') {
-      setLoginState(session, 'cancelled', 'login-closed', '登录窗口已关闭，登录未完成')
-      if (session.cdp !== undefined) {
-        try { session.cdp.close() } catch { /* ignore */ }
-        session.cdp = undefined
-      }
-    }
-  })
 }
 
-/** Shared tail of every start path: wait for the Cookie. */
-async function beginWaiting(ctx, session) {
-  if (loginSession !== session || session.state !== 'starting') return
-  session.state = 'waiting'
-  session.lastCookie = ''
-  session.lastCheckAt = 0
-  session.pollTimer = setInterval(() => { void pollLogin(ctx, session) }, LOGIN_POLL_MS)
-  session.timeoutTimer = setTimeout(() => {
-    failLogin(ctx, session, 'login-timeout', '等待登录超时')
-  }, LOGIN_TIMEOUT_MS)
-  void pollLogin(ctx, session)
-}
-
-/** Pipe path: probe the stdio CDP pipe; no TCP debugging port is ever used. */
-async function runPipeLogin(ctx, session) {
-  let cdp
-  try {
-    cdp = connectCdpPipe(session.child)
-  } catch {
-    failLogin(ctx, session, 'pipe-unavailable', '登录浏览器的调试管道不可用，请改用手动粘贴 Cookie')
-    return 'done'
+/** Pure spec builder for tests: the bridge runs on the harness's own token. */
+function buildLoginSpawnSpec(executable, profileDir) {
+  return {
+    argv: [process.execPath, LOGIN_BRIDGE_PATH, executable, profileDir, CONSOLE_LOGIN_URL],
+    cwd: profileDir,
+    stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+    graceMs: 5000,
   }
-  session.cdp = cdp
-  if (loginSession !== session || session.state !== 'starting') {
-    try { cdp.close() } catch { /* ignore */ }
-    return 'done'
-  }
-  let ready = false
-  try {
-    ready = await Promise.race([
-      cdp.call('Browser.getVersion').then(() => true),
-      delay(LOGIN_PIPE_PROBE_TIMEOUT_MS).then(() => false),
-    ])
-  } catch { ready = false }
-  if (loginSession !== session || session.state !== 'starting') {
-    try { cdp.close() } catch { /* ignore */ }
-    return 'done'
-  }
-  if (!ready) {
-    ctx.logger?.warn?.('antdigital-credits: DevTools pipe probe failed; refusing to fall back to a TCP debugging port')
-    try { cdp.close() } catch { /* ignore */ }
-    await closeLoginBrowser(session)
-    if (loginSession !== session || session.state !== 'starting') return 'done'
-    failLogin(ctx, session, 'pipe-unavailable', '登录浏览器的调试管道不可用，请改用手动粘贴 Cookie')
-    return 'done'
-  }
-  await beginWaiting(ctx, session)
-  return 'done'
 }
 
 async function startLogin(ctx, options = {}) {
@@ -1080,21 +860,12 @@ async function startLogin(ctx, options = {}) {
     message: undefined,
     transport: 'pipe',
     autoCleanupProfile: options.autoCleanupProfile === true,
-    child: undefined,
-    cdp: undefined,
+    handle: undefined,
     profileDir: undefined,
     executable: undefined,
-    exited: false,
-    exitedPromise: undefined,
-    resolveExit: undefined,
     closing: false,
-    polling: false,
-    lastCookie: '',
-    lastCheckAt: 0,
-    pollTimer: undefined,
     timeoutTimer: undefined,
   }
-  session.exitedPromise = new Promise((resolve) => { session.resolveExit = resolve })
   loginSession = session
   ctx.logger?.info?.(`antdigital-credits: one-click login started (${session.autoCleanupProfile ? 'auto-cleanup on' : 'auto-cleanup off'})`)
 
@@ -1119,14 +890,19 @@ async function startLogin(ctx, options = {}) {
   session.executable = executable
   await hardenProfileAcl(profileDir)
   try {
-    session.child = spawnLoginBrowser(executable, profileDir)
+    // The DSH sandbox read-only-confines children that plugin Host code spawns
+    // directly, so Edge must be launched through ctx.subprocess (the harness's
+    // current token) by the bridge helper, which owns the DevTools pipe.
+    session.handle = ctx.subprocess.spawn(buildLoginSpawnSpec(executable, profileDir))
   } catch (error) {
-    ctx.logger?.warn?.('antdigital-credits: login browser spawn failed', error)
+    ctx.logger?.warn?.('antdigital-credits: login helper spawn failed', error)
     setLoginState(session, 'failed', 'browser-start', '无法启动登录浏览器')
     return { ok: false, code: 'browser-start', message: '无法启动登录浏览器' }
   }
-  attachLoginChildHandlers(ctx, session)
-  void runPipeLogin(ctx, session)
+  attachLoginHandle(ctx, session)
+  session.timeoutTimer = setTimeout(() => {
+    failLogin(ctx, session, 'login-timeout', '等待登录超时')
+  }, LOGIN_TIMEOUT_MS)
   return { ok: true, login: loginSnapshot(session) }
 }
 
@@ -1340,9 +1116,6 @@ export const _internal = {
   earliestExpiry,
   packagesArray,
   sessionInvalid,
-  isConsoleCookieDomain,
-  cookieHeaderFromJar,
-  cookieHeaderFromCookies,
   cookieFromRecord,
   readCookie,
   writeCookie,
@@ -1351,9 +1124,8 @@ export const _internal = {
   invalidateStatusCache,
   authorizeRequest,
   isLoopbackRemote,
-  parsePipeMessages,
-  spawnLoginBrowser,
-  loginSpawnArgs,
+  buildLoginSpawnSpec,
+  loginBridgePath: LOGIN_BRIDGE_PATH,
   hardenProfileAcl,
   resetConsoleHealth,
   browserCandidates,

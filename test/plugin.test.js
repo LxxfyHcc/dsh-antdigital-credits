@@ -5,6 +5,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { apply, _internal } from '../index.js'
+import { createRequire } from 'node:module'
+
+/** The login bridge is plain CJS; tests exercise its pure helpers directly. */
+const require = createRequire(import.meta.url)
+const bridge = require('../login-bridge.cjs')
 
 const originalLocalAppData = process.env.LOCALAPPDATA
 const originalXdgConfigHome = process.env.XDG_CONFIG_HOME
@@ -150,7 +155,7 @@ test('cookieHeaderFromCookies preserves order and keeps only console domains', (
     { name: 'evil', value: '3', domain: 'evil.antdigital.com', path: '/', expires: now + 3600 },
     { name: 'expired', value: '4', domain: 'maas.antdigital.com', path: '/', expires: now - 1 },
   ]
-  assert.equal(_internal.cookieHeaderFromCookies(cookies), 'a=1; b=2')
+  assert.equal(bridge.cookieHeaderFromCookies(cookies), 'a=1; b=2')
 })
 
 test('summarize formats credits, plan, expiry and balance', () => {
@@ -401,30 +406,38 @@ test('readStatus caches successful reads and fresh bypasses the cache', async ()
   }
 })
 
-test('login spawn uses the DevTools pipe only, never a TCP debugging port', () => {
-  const args = _internal.loginSpawnArgs('C:/profiles/x')
+test('login bridge spawns the browser through the DevTools pipe only, never a TCP port', () => {
+  const args = bridge.loginBrowserArgs('C:/profiles/x', 'https://maas.antdigital.com/console')
   assert.ok(args.includes('--remote-debugging-pipe'))
   assert.deepEqual(
     args.filter((arg) => arg.startsWith('--remote')),
     ['--remote-debugging-pipe'],
   )
-  const spawnArgs = _internal.spawnLoginBrowser(process.execPath, 'C:/profiles/x')
-  assert.deepEqual(spawnArgs.spawnargs.filter((arg) => arg.startsWith('--remote')), ['--remote-debugging-pipe'])
-  assert.ok(spawnArgs.stdio[3] !== null && spawnArgs.stdio[4] !== null, 'fds 3 and 4 must be pipes')
-  spawnArgs.kill()
+  assert.ok(args.some((arg) => arg.startsWith('--user-data-dir=C:/profiles/x')))
+})
+
+test('login helper spawn spec routes through the unrestricted subprocess seam', () => {
+  const spec = _internal.buildLoginSpawnSpec('C:/edge.exe', 'C:/profiles/x')
+  assert.equal(spec.argv[0], process.execPath)
+  assert.ok(spec.argv[1].endsWith('login-bridge.cjs'))
+  assert.deepEqual(spec.argv.slice(2), ['C:/edge.exe', 'C:/profiles/x', 'https://maas.antdigital.com/console'])
+  assert.equal(spec.env.ELECTRON_RUN_AS_NODE, '1')
+  assert.equal(spec.cwd, 'C:/profiles/x')
+  assert.equal(spec.stdio.stdout, 'pipe')
+  assert.ok(spec.graceMs > 0)
 })
 
 test('parsePipeMessages splits NUL-delimited CDP frames across chunks', () => {
   const frameA = Buffer.from(JSON.stringify({ id: 1, result: { a: 1 } }) + '\0', 'utf8')
   const frameB = Buffer.from(JSON.stringify({ id: 2 }) + '\0', 'utf8')
-  const first = _internal.parsePipeMessages(Buffer.alloc(0), Buffer.concat([frameA, frameB.subarray(0, 7)]))
+  const first = bridge.parsePipeMessages(Buffer.alloc(0), Buffer.concat([frameA, frameB.subarray(0, 7)]))
   assert.equal(first.messages.length, 1)
   assert.equal(JSON.parse(first.messages[0]).id, 1)
-  const second = _internal.parsePipeMessages(first.rest, frameB.subarray(7))
+  const second = bridge.parsePipeMessages(first.rest, frameB.subarray(7))
   assert.equal(second.messages.length, 1)
   assert.equal(JSON.parse(second.messages[0]).id, 2)
   assert.equal(second.rest.length, 0)
-  const empty = _internal.parsePipeMessages(second.rest, Buffer.from('\0\0'))
+  const empty = bridge.parsePipeMessages(second.rest, Buffer.from('\0\0'))
   assert.equal(empty.messages.length, 0)
   assert.equal(empty.rest.length, 0)
 })
