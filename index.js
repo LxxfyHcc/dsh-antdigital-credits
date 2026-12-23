@@ -6,12 +6,13 @@
  * routes for the Client: `GET /status` reads the Token Plan credit overview,
  * `POST /cookie` validates and stores or clears a pasted Cookie, and
  * `POST /login` starts a dedicated Edge/Chrome window that signs in to the
- * console, captures its Cookie through the Chrome DevTools pipe (`--remote-
- * debugging-pipe`; a loopback debugging port is only a per-login fallback
- * when the pipe is unavailable), verifies it and stores it. The Cookie never travels back to the browser and the console is
- * only ever contacted from the Host. Every route requires an authenticated
- * DSH owner request through `ctx.connection.admit()`; there is no
- * unauthenticated local fallback.
+ * console, captures its Cookie through the Chrome DevTools pipe
+ * (`--remote-debugging-pipe`; no TCP debugging port is ever opened), verifies
+ * it and stores it. The Cookie never travels back to the browser and the
+ * console is only ever contacted from the Host. Every route requires an
+ * authenticated DSH owner request (declared `auth: 'required'` on DSH 0.3.0+,
+ * `ctx.connection.admit()` on 0.2.2-rc.5); there is no unauthenticated
+ * fallback on either generation.
  */
 
 import { spawn } from 'node:child_process'
@@ -29,11 +30,10 @@ const CONSOLE_COOKIE_URLS = [
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
 const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
 const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.3.4'
+const PLUGIN_VERSION = '1.4.0'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_POLL_MS = 2000
 const LOGIN_RECHECK_MS = 10000
-const LOGIN_START_TIMEOUT_MS = 20000
 const LOGIN_PIPE_PROBE_TIMEOUT_MS = 5000
 const STATUS_CACHE_TTL_MS = 15000
 const STATUS_FRESH_THROTTLE_MS = 2000
@@ -41,7 +41,6 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const FETCH_TIMEOUT_MS = 15000
 const BODY_LIMIT_BYTES = 128 * 1024
 const CONSOLE_RESPONSE_LIMIT_BYTES = 8 * 1024 * 1024
-const DEVTOOLS_PATH_LIMIT = 256
 
 export const name = 'dsh-antdigital-credits'
 export const inject = ['webServer', 'credentials', 'connection']
@@ -793,17 +792,6 @@ function removeLoginProfile() {
   }
 }
 
-/**
- * The DevToolsActivePort second line must be a plain `/devtools/…` URL path.
- * Anything else (an `@host` userinfo, a query, whitespace, controls) would let
- * a tampered port file point the CDP WebSocket at another endpoint.
- */
-function isDevtoolsPath(value) {
-  return typeof value === 'string'
-    && value.length > 1 && value.length <= DEVTOOLS_PATH_LIMIT
-    && /^\/devtools\/[A-Za-z0-9._/-]+$/.test(value)
-}
-
 /** Split NUL-delimited CDP pipe messages; leftover bytes come back as `rest`. */
 function parsePipeMessages(buffered, chunk) {
   const data = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk])
@@ -887,95 +875,6 @@ function connectCdpPipe(child) {
       destroy()
     },
   }
-}
-
-/** Small Chrome DevTools Protocol client over the runtime's built-in WebSocket. */
-function connectCdp(wsUrl) {  return new Promise((resolve, reject) => {
-    if (typeof WebSocket !== 'function') {
-      reject(new Error('WebSocket is unavailable in this runtime'))
-      return
-    }
-    let socket
-    try {
-      socket = new WebSocket(wsUrl)
-    } catch (error) {
-      reject(error instanceof Error ? error : new Error(String(error)))
-      return
-    }
-    const pending = new Map()
-    let nextId = 1
-    let closed = false
-    let opened = false
-    const settlePending = (error) => {
-      for (const entry of pending.values()) entry.reject(error)
-      pending.clear()
-    }
-    const connectTimer = setTimeout(() => {
-      if (opened) return
-      try { socket.close() } catch { /* ignore */ }
-      reject(new Error('DevTools connection timed out'))
-    }, 5000)
-    socket.addEventListener('open', () => {
-      opened = true
-      clearTimeout(connectTimer)
-      resolve({
-        call(method, params = {}) {
-          if (closed) return Promise.reject(new Error('DevTools connection closed'))
-          const id = nextId
-          nextId += 1
-          return new Promise((resolveCall, rejectCall) => {
-            const callTimer = setTimeout(() => {
-              pending.delete(id)
-              rejectCall(new Error('DevTools call timed out'))
-            }, 5000)
-            pending.set(id, {
-              resolve: (value) => { clearTimeout(callTimer); resolveCall(value) },
-              reject: (error) => { clearTimeout(callTimer); rejectCall(error) },
-            })
-            try {
-              socket.send(JSON.stringify({ id, method, params }))
-            } catch (error) {
-              clearTimeout(callTimer)
-              pending.delete(id)
-              rejectCall(error instanceof Error ? error : new Error(String(error)))
-            }
-          })
-        },
-        close() {
-          if (closed) return
-          closed = true
-          try { socket.close() } catch { /* ignore */ }
-        },
-      })
-    }, { once: true })
-    socket.addEventListener('message', (event) => {
-      let message
-      try {
-        message = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8'))
-      } catch {
-        return
-      }
-      if (message === null || typeof message !== 'object' || typeof message.id !== 'number') return
-      const entry = pending.get(message.id)
-      if (entry === undefined) return
-      pending.delete(message.id)
-      if (message.error !== undefined) entry.reject(new Error(message.error.message || 'DevTools call failed'))
-      else entry.resolve(message.result)
-    })
-    socket.addEventListener('error', () => {
-      if (!opened) {
-        clearTimeout(connectTimer)
-        reject(new Error('DevTools connection failed'))
-      }
-      settlePending(new Error('DevTools connection failed'))
-    })
-    socket.addEventListener('close', () => {
-      closed = true
-      clearTimeout(connectTimer)
-      if (!opened) reject(new Error('DevTools connection closed'))
-      settlePending(new Error('DevTools connection closed'))
-    })
-  })
 }
 
 async function closeLoginBrowser(session) {
@@ -1082,14 +981,11 @@ function loginSpawnArgs(mode, profileDir) {
     '--new-window',
     CONSOLE_LOGIN_URL,
   ]
-  return mode === 'pipe'
-    ? ['--remote-debugging-pipe', ...baseArgs]
-    : ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', ...baseArgs]
+  return ['--remote-debugging-pipe', ...baseArgs]
 }
 
-function spawnLoginBrowser(mode, executable, profileDir) {
-  const stdio = mode === 'pipe' ? ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] : 'ignore'
-  return spawn(executable, loginSpawnArgs(mode, profileDir), { stdio, windowsHide: false })
+function spawnLoginBrowser(executable, profileDir) {
+  return spawn(executable, loginSpawnArgs(profileDir), { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false })
 }
 
 function attachLoginChildHandlers(ctx, session) {
@@ -1103,7 +999,7 @@ function attachLoginChildHandlers(ctx, session) {
   child.once('exit', () => {
     session.exited = true
     if (typeof session.resolveExit === 'function') session.resolveExit()
-    if (loginSession !== session || session.closing || session.fallbackStarted) return
+    if (loginSession !== session || session.closing) return
     if (session.state === 'starting') {
       failLogin(ctx, session, 'browser-start', '登录浏览器启动失败')
     } else if (session.state === 'waiting') {
@@ -1114,16 +1010,6 @@ function attachLoginChildHandlers(ctx, session) {
       }
     }
   })
-}
-
-/** Prepare the session for a replacement child after the pipe fallback. */
-function resetLoginChild(session) {
-  session.child = undefined
-  session.cdp = undefined
-  session.exited = false
-  session.closing = false
-  session.fallbackStarted = false
-  session.exitedPromise = new Promise((resolve) => { session.resolveExit = resolve })
 }
 
 /** Shared tail of every start path: wait for the Cookie. */
@@ -1139,13 +1025,14 @@ async function beginWaiting(ctx, session) {
   void pollLogin(ctx, session)
 }
 
-/** Pipe path: probe the stdio CDP pipe; on failure fall back to the debug port. */
+/** Pipe path: probe the stdio CDP pipe; no TCP debugging port is ever used. */
 async function runPipeLogin(ctx, session) {
   let cdp
   try {
     cdp = connectCdpPipe(session.child)
   } catch {
-    return 'fallback'
+    failLogin(ctx, session, 'pipe-unavailable', '登录浏览器的调试管道不可用，请改用手动粘贴 Cookie')
+    return 'done'
   }
   session.cdp = cdp
   if (loginSession !== session || session.state !== 'starting') {
@@ -1163,76 +1050,16 @@ async function runPipeLogin(ctx, session) {
     try { cdp.close() } catch { /* ignore */ }
     return 'done'
   }
-  if (ready) {
-    await beginWaiting(ctx, session)
-    return 'done'
-  }
-  ctx.logger?.warn?.('antdigital-credits: DevTools pipe unavailable; falling back to the debugging port')
-  session.fallbackStarted = true
-  try { cdp.close() } catch { /* ignore */ }
-  await closeLoginBrowser(session)
-  if (loginSession !== session || session.state !== 'starting') return 'done'
-  resetLoginChild(session)
-  session.transport = 'port'
-  try {
-    session.child = spawnLoginBrowser('port', session.executable, session.profileDir)
-  } catch (error) {
-    ctx.logger?.warn?.('antdigital-credits: login browser spawn failed', error)
-    setLoginState(session, 'failed', 'browser-start', '无法启动登录浏览器')
-    return 'done'
-  }
-  attachLoginChildHandlers(ctx, session)
-  return 'fallback'
-}
-
-/** Port path (also the fallback): read DevToolsActivePort and connect by WebSocket. */
-async function runPortLogin(ctx, session) {
-  const portFile = path.join(session.profileDir, 'DevToolsActivePort')
-  let port
-  let wsPath
-  const deadline = Date.now() + LOGIN_START_TIMEOUT_MS
-  while (Date.now() < deadline) {
-    if (loginSession !== session || session.state !== 'starting') return
-    if (session.exited === true) return
-    try {
-      if (fs.existsSync(portFile)) {
-        const lines = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)
-        const parsed = Number.parseInt(lines[0], 10)
-        const candidate = typeof lines[1] === 'string' ? lines[1].trim() : undefined
-        if (Number.isFinite(parsed) && parsed > 0 && isDevtoolsPath(candidate)) {
-          port = parsed
-          wsPath = candidate
-          break
-        }
-      }
-    } catch { /* keep polling */ }
-    await delay(200)
-  }
-  if (port === undefined || wsPath === undefined) {
-    failLogin(ctx, session, 'browser-start', '无法启动登录浏览器')
-    return
-  }
-  let cdp
-  try {
-    cdp = await connectCdp(`ws://127.0.0.1:${port}${wsPath}`)
-  } catch {
-    failLogin(ctx, session, 'browser-start', '无法连接登录浏览器')
-    return
-  }
-  if (loginSession !== session || session.state !== 'starting') {
+  if (!ready) {
+    ctx.logger?.warn?.('antdigital-credits: DevTools pipe probe failed; refusing to fall back to a TCP debugging port')
     try { cdp.close() } catch { /* ignore */ }
-    return
+    await closeLoginBrowser(session)
+    if (loginSession !== session || session.state !== 'starting') return 'done'
+    failLogin(ctx, session, 'pipe-unavailable', '登录浏览器的调试管道不可用，请改用手动粘贴 Cookie')
+    return 'done'
   }
-  session.cdp = cdp
   await beginWaiting(ctx, session)
-}
-
-async function runLoginSession(ctx, session) {
-  if (session.transport === 'pipe') {
-    const outcome = await runPipeLogin(ctx, session)
-    if (outcome === 'done') return
-  }
-  await runPortLogin(ctx, session)
+  return 'done'
 }
 
 async function startLogin(ctx, options = {}) {
@@ -1254,7 +1081,6 @@ async function startLogin(ctx, options = {}) {
     exitedPromise: undefined,
     resolveExit: undefined,
     closing: false,
-    fallbackStarted: false,
     polling: false,
     lastCookie: '',
     lastCheckAt: 0,
@@ -1286,21 +1112,14 @@ async function startLogin(ctx, options = {}) {
   session.executable = executable
   await hardenProfileAcl(profileDir)
   try {
-    fs.rmSync(path.join(profileDir, 'DevToolsActivePort'), { force: true })
-  } catch {
-    setLoginState(session, 'failed', 'browser-start', '无法清理登录浏览器状态')
-    return { ok: false, code: 'browser-start', message: '无法清理登录浏览器状态' }
-  }
-
-  try {
-    session.child = spawnLoginBrowser('pipe', executable, profileDir)
+    session.child = spawnLoginBrowser(executable, profileDir)
   } catch (error) {
     ctx.logger?.warn?.('antdigital-credits: login browser spawn failed', error)
     setLoginState(session, 'failed', 'browser-start', '无法启动登录浏览器')
     return { ok: false, code: 'browser-start', message: '无法启动登录浏览器' }
   }
   attachLoginChildHandlers(ctx, session)
-  void runLoginSession(ctx, session)
+  void runPipeLogin(ctx, session)
   return { ok: true, login: loginSnapshot(session) }
 }
 
@@ -1525,7 +1344,6 @@ export const _internal = {
   invalidateStatusCache,
   authorizeRequest,
   isLoopbackRemote,
-  isDevtoolsPath,
   parsePipeMessages,
   spawnLoginBrowser,
   loginSpawnArgs,

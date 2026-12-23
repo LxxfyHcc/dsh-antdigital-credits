@@ -378,25 +378,17 @@ test('readStatus caches successful reads and fresh bypasses the cache', async ()
   }
 })
 
-test('isDevtoolsPath accepts only plain /devtools/ URL paths', () => {
-  assert.equal(_internal.isDevtoolsPath('/devtools/browser/2a4b1c9d8e7f4460a1b2c3d4e5f60718'), true)
-  assert.equal(_internal.isDevtoolsPath('/devtools/page/ABC123'), true)
-  assert.equal(_internal.isDevtoolsPath('@evil.example/devtools/browser/x'), false)
-  assert.equal(_internal.isDevtoolsPath('/devtools/browser/x?next=ws://evil'), false)
-  assert.equal(_internal.isDevtoolsPath('/devtools/browser/x#frag'), false)
-  assert.equal(_internal.isDevtoolsPath('/devtools/browser/x y'), false)
-  assert.equal(_internal.isDevtoolsPath(''), false)
-  assert.equal(_internal.isDevtoolsPath('/devtools/browser/' + 'x'.repeat(300)), false)
-})
-
-test('pipe spawn uses --remote-debugging-pipe and port spawn stays loopback', () => {
+test('login spawn uses the DevTools pipe only, never a TCP debugging port', () => {
+  const args = _internal.loginSpawnArgs('C:/profiles/x')
+  assert.ok(args.includes('--remote-debugging-pipe'))
   assert.deepEqual(
-    _internal.loginSpawnArgs('pipe', 'C:/profiles/x').filter((arg) => arg.startsWith('--remote')),
+    args.filter((arg) => arg.startsWith('--remote')),
     ['--remote-debugging-pipe'],
   )
-  const portArgs = _internal.loginSpawnArgs('port', 'C:/profiles/x')
-  assert.ok(portArgs.includes('--remote-debugging-port=0'))
-  assert.ok(portArgs.includes('--remote-debugging-address=127.0.0.1'))
+  const spawnArgs = _internal.spawnLoginBrowser(process.execPath, 'C:/profiles/x')
+  assert.deepEqual(spawnArgs.spawnargs.filter((arg) => arg.startsWith('--remote')), ['--remote-debugging-pipe'])
+  assert.ok(spawnArgs.stdio[3] !== null && spawnArgs.stdio[4] !== null, 'fds 3 and 4 must be pipes')
+  spawnArgs.kill()
 })
 
 test('parsePipeMessages splits NUL-delimited CDP frames across chunks', () => {

@@ -89,7 +89,6 @@ window.__ModuleLoader__.load({
       'loginStarting': '正在打开登录窗口…',
       'loginStartingState': '正在打开浏览器…',
       'loginRemaining': '请在弹出的浏览器窗口中完成登录，剩余约 {min} 分钟。',
-      'loginPortFallback': '本次登录使用了兼容模式的调试端口（仅本机回环、随机端口，且只在登录窗口打开期间存在）。',
       'autoCleanupProfile': '登录成功后立即清理登录窗口数据',
       'autoCleanupHint': '更私密：保存 Cookie 后专用窗口不留任何登录痕迹，下次一键登录需要重新登录控制台。',
       'loginWaiting': '请在弹出的浏览器窗口中登录蚂蚁数科控制台。登录成功后会自动保存 Cookie 并关闭窗口。',
@@ -126,6 +125,8 @@ window.__ModuleLoader__.load({
       'errBrowserStart': '无法启动登录浏览器，请稍后重试，或手动粘贴 Cookie。',
       'errLoginTimeout': '等待登录超时，请重试或手动粘贴 Cookie。',
       'errLoginActive': '一键登录尚未结束，请先完成或取消登录。',
+      'errHostAuth': 'DSH 宿主鉴权失败：请重启 DSH 或刷新页面后重试；若仍失败，请确认插件已更新到 1.3.4 或更高版本。',
+      'errPipeUnavailable': '登录浏览器的调试管道不可用，无法一键登录；请改用手动粘贴 Cookie。',
       'errAuthRequired': 'DSH 登录态已失效，请重新打开 DSH 页面。',
       'errForbidden': '仅允许来自 DSH 页面的请求。',
       'errOwnerRequired': '仅允许 DSH 所有者访问。',
@@ -191,7 +192,6 @@ window.__ModuleLoader__.load({
       'loginStarting': 'Opening the login window…',
       'loginStartingState': 'Opening the browser…',
       'loginRemaining': 'Finish signing in in the opened browser window; about {min} min left.',
-      'loginPortFallback': 'This sign-in used compatibility-mode debugging: a loopback, random port that exists only while the login window is open.',
       'autoCleanupProfile': 'Clear the login window data right after sign-in succeeds',
       'autoCleanupHint': 'More private: the dedicated window keeps no sign-in traces, and the next one-click login starts fresh at the console sign-in page.',
       'loginWaiting': 'Sign in to the AntDigital console in the browser window that opened. After a successful sign-in the Cookie is saved and the window closes automatically.',
@@ -228,6 +228,8 @@ window.__ModuleLoader__.load({
       'errBrowserStart': 'Could not start the login browser. Try again shortly, or paste a Cookie manually.',
       'errLoginTimeout': 'Timed out waiting for sign-in. Try again or paste a Cookie manually.',
       'errLoginActive': 'A one-click login is still in progress. Finish or cancel it first.',
+      'errHostAuth': 'DSH host authentication failed: restart DSH or reload this page and try again; if it persists, make sure the plugin is version 1.3.4 or newer.',
+      'errPipeUnavailable': 'The login browser debugging pipe is unavailable, so one-click login cannot start; paste the Cookie manually instead.',
       'errAuthRequired': 'Your DSH session expired. Reopen the DSH page.',
       'errForbidden': 'This plugin route only accepts requests from the DSH page.',
       'errOwnerRequired': 'Only the DSH owner may access this plugin.',
@@ -277,7 +279,11 @@ window.__ModuleLoader__.load({
       }
       if (!response.ok) {
         const error = new Error((body && typeof body.message === 'string' && body.message) || `HTTP ${response.status}`)
-        error.code = body && typeof body.code === 'string' ? body.code : undefined
+        // DSH 0.3.0+ answers admission refusals itself (generic 401/403 with
+        // no plugin JSON); map those to a dedicated, actionable hint.
+        error.code = body && typeof body.code === 'string'
+          ? body.code
+          : (response.status === 401 || response.status === 403 ? 'host-auth' : undefined)
         throw error
       }
       return body
@@ -341,6 +347,8 @@ window.__ModuleLoader__.load({
         case 'login-closed': return t('loginClosed')
         case 'login-active': return t('errLoginActive')
         case 'login-local-only': return t('errLoginLocalOnly')
+        case 'host-auth': return t('errHostAuth')
+        case 'pipe-unavailable': return t('errPipeUnavailable')
         default: return fallback || t('loadFailed')
       }
     }
@@ -725,9 +733,6 @@ window.__ModuleLoader__.load({
                 : null,
               loginRemaining !== undefined
                 ? h('div', { style: S.hint }, t('loginRemaining').replace('{min}', String(loginRemaining)))
-                : null,
-              loginActive && login.transport === 'port'
-                ? h('div', { style: S.hint }, t('loginPortFallback'))
                 : null,
               loginActive ? h('div', { style: S.hint }, t('loginPaused')) : null,
               !loginActive && login !== undefined && login.state === 'failed'
