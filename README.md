@@ -101,14 +101,14 @@ Cookie 输入框默认遮盖内容，可点「显示/隐藏」切换；清除 Co
 
 ## 环境要求
 
-- DeepSeek Harness 0.2.2-rc.5 或更高版本（`package.json` 已声明 `engines.dsh: ">=0.2.2-rc.5"`；插件路由依赖该版本起提供的 `connection.admit` 路由准入）。
+- DeepSeek Harness 0.2.2-rc.5 或更高版本（`package.json` 声明 `engines.dsh: ">=0.2.2-rc.5 || >=0.3.0-rc.1"`；插件路由依赖 0.2.2-rc.5 起提供的 `connection.admit` 路由准入，已兼容 DSH 0.3.0）。
 - 插件路由使用 DSH 自身的浏览器/API 认证并只允许 owner；请从已登录的 DSH 页面使用。不要把 DSH Web 暴露给不可信网络。
 - 蚂蚁数科 MaaS 控制台账号，能登录 `maas.antdigital.com`。只有 API Key、不能登录控制台的情况下无法使用本插件。
 - 一键登录需要本机安装 Microsoft Edge 或 Google Chrome，并且只能在运行 DSH 的本机页面使用；远程访问请手动粘贴 Cookie。
 - 手动粘贴 Cookie 可以使用任意浏览器。
 - 如果要看到输入框积分胶囊，需要自行在 DSH 中配置 provider id 为 `antdigital` 的模型接入。配置步骤见下文「配置 DSH 的 antdigital 模型」。本插件不负责配置模型 API Key。
 - DSH 主机（Host）和你的浏览器都需要能访问 `maas.antdigital.com`。
-- 已在 Windows 上使用 DSH Desktop 0.2.2-rc.5 验证。macOS/Linux 的界面和 Host 逻辑已实现，一键登录的浏览器路径和本地调试接口未实测；一键登录不可用时请改用手动 Cookie。
+- 已在 Windows 上使用 DSH Desktop 0.2.2-rc.5 与 0.3.0-rc.4 验证。macOS/Linux 的界面和 Host 逻辑已实现，一键登录的浏览器路径和本地调试接口未实测；一键登录不可用时请改用手动 Cookie。
 
 ## 新用户注册与领取积分
 
@@ -535,10 +535,12 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - `package.json`：插件清单、导出项、打包文件列表和版本号。
 - 打包：在插件目录执行 `pnpm pack`，会生成 `dsh-antdigital-credits-<版本>.tgz`；发布用的源码 ZIP 可用 `git archive` 生成。
 - 测试：在插件目录执行 `npm test`（等价于 `node test/plugin.test.js`），覆盖 Cookie 解析、凭据迁移、路由鉴权和状态缓存。
-- 已验证环境：Windows、DSH Desktop 0.2.2-rc.5。一键登录默认用 Node 的子进程 stdio 直连 Edge/Chrome 的 DevTools 调试管道（`--remote-debugging-pipe`，无网络端口），管道不可用时回退到本机回环随机调试端口，并通过 `Network.getCookies` 只读取控制台 URL 对应的 Cookie。
+- 已验证环境：Windows、DSH Desktop 0.3.0-rc.4（此前为 0.2.2-rc.5）。一键登录默认用 Node 的子进程 stdio 直连 Edge/Chrome 的 DevTools 调试管道（`--remote-debugging-pipe`，无网络端口），管道不可用时回退到本机回环随机调试端口，并通过 `Network.getCookies` 只读取控制台 URL 对应的 Cookie。
 - 修改插件的 Host 代码后，可能需要重启 DSH；仅修改客户端界面时，刷新页面或切换插件通常即可。
 
 ## 版本记录
+
+- **1.3.3**：兼容 DSH 0.3.0——`engines.dsh` 放宽为 `">=0.2.2-rc.5 || >=0.3.0-rc.1"`（新增 0.3.0 预发布分支，npm 严格解析下 0.3.0-rc.x 也可安装）；已在 DSH Desktop 0.3.0-rc.4 上验证路由注册、凭据存取、设置页与输入框插槽。功能与 1.3.2 相同。
 
 - **1.3.2**：控制台连续不可达 3 次后进入退避（1→2→4 分钟），期间复用上次失败结果不再连打控制台，任意成功即重置；自动刷新间隔可在设置页调整（关闭/1/5/15 分钟，保存在页面侧）；Cookie 卡片显示保存时间（凭据记录新增 `storedAt`，旧记录兼容）；积分胶囊在登录态过期时变灰、显示「已过期」并带红点标识。
 
@@ -582,13 +584,13 @@ The plugin only reads and displays console data. It does **not** provide model A
 
 ### Requirements
 
-- DeepSeek Harness 0.2.2-rc.5 or newer (`package.json` declares `engines.dsh: ">=0.2.2-rc.5"`; the routes rely on the `connection.admit` route admission available from that version).
+- DeepSeek Harness 0.2.2-rc.5 or newer (`package.json` declares `engines.dsh: ">=0.2.2-rc.5 || >=0.3.0-rc.1"`; the routes rely on the `connection.admit` route admission available from that version, and DSH 0.3.0 is supported).
 - An AntDigital MaaS console account that can sign in to `maas.antdigital.com`. An API key alone is not enough for this plugin.
 - Microsoft Edge or Google Chrome for one-click login; manual Cookie paste works with any browser. One-click login is available only on the local page running DSH.
 - Plugin routes use DSH browser/API authentication and allow only the owner; use them from the signed-in DSH page. Do not expose the DSH Web server to untrusted networks.
 - For the composer pill, configure a DSH model provider whose provider id is exactly `antdigital` (see "Configure the DSH antdigital provider" below). This plugin does not configure model providers or API keys.
 - Both the DSH Host and your browser must be able to reach `maas.antdigital.com`.
-- Verified on Windows with DSH Desktop 0.2.2-rc.5. The macOS/Linux one-click browser path is implemented but not tested; use manual Cookie paste if one-click login fails.
+- Verified on Windows with DSH Desktop 0.2.2-rc.5 and 0.3.0-rc.4. The macOS/Linux one-click browser path is implemented but not tested; use manual Cookie paste if one-click login fails.
 
 ### New user registration and free Credits
 
