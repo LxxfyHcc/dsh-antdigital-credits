@@ -168,6 +168,29 @@ test('summarize formats credits, plan, expiry and balance', () => {
   assert.equal(result.balance.text, '¥5.00')
 })
 
+test('earliestExpiry prefers console timestamps and normalises the day-count fallback', () => {
+  // Exact console timestamps win: only packages with remaining > 0 count.
+  const exact = _internal.earliestExpiry(
+    { body: { data: [
+      { remainingCredit: 0, expireTime: '2027-01-01T00:00:00Z' },
+      { remainingCredit: 10, expireTime: '2027-02-01T08:30:00Z' },
+    ] } },
+    {},
+    Date.parse('2026-12-23T08:00:00Z'),
+  )
+  assert.equal(exact, '2027-02-01T08:30:00.000Z')
+
+  // nearestExpireDays is calendar-based: normalise to the end of that local
+  // day instead of carrying the fetch's time-of-day (false precision).
+  const now = Date.parse('2026-12-23T08:25:33Z')
+  const estimated = _internal.earliestExpiry({ body: { data: [] } }, { nearestExpireDays: 26 }, now)
+  const at = new Date(estimated)
+  assert.equal(at.getHours(), 23)
+  assert.equal(at.getMinutes(), 59)
+  assert.equal(at.getSeconds(), 59)
+  assert.equal(at.getMilliseconds(), 999)
+})
+
 test('credential helpers use a scoped record and migrate only a file-backed legacy value', async () => {
   const logger = { warn() {} }
   const recordCreds = fakeCredentials({ record: { kind: 'grant', payload: { cookie: 'r=1' } } })

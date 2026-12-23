@@ -30,7 +30,7 @@ const CONSOLE_COOKIE_URLS = [
 const ROUTE_BASE = '/plugins/dsh-antdigital-credits'
 const COOKIE_RECORD = 'dsh-antdigital-credits/console-cookie'
 const LEGACY_COOKIE_REF = 'ANTDIGITAL_CONSOLE_COOKIE'
-const PLUGIN_VERSION = '1.4.0'
+const PLUGIN_VERSION = '1.4.1'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const LOGIN_POLL_MS = 2000
 const LOGIN_RECHECK_MS = 10000
@@ -430,7 +430,14 @@ function earliestExpiry(packages, data, now) {
   }
   if (best !== null) return new Date(best).toISOString()
   const days = data ? num(data.nearestExpireDays) : null
-  if (days !== null && days > 0) return new Date(now + days * 86400000).toISOString()
+  if (days !== null && days > 0) {
+    // Calendar-day semantics: the console only offers a relative day count
+    // here, so normalise to the end of that local day. Carrying the fetch's
+    // time-of-day would imply a precision the console never provided.
+    const at = new Date(now + days * 86400000)
+    at.setHours(23, 59, 59, 999)
+    return at.toISOString()
+  }
   return undefined
 }
 
