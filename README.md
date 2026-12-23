@@ -6,7 +6,7 @@
 - 下载：<https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - 问题反馈：<https://github.com/LxxfyHcc/dsh-antdigital-credits/issues>
 - 许可证：[MIT](https://github.com/LxxfyHcc/dsh-antdigital-credits/blob/main/LICENSE)
-- 当前版本：1.3.2
+- 当前版本：1.4.3
 
 > 本插件只负责读取和显示控制台额度，**不提供模型 API**，也**不配置** `antdigital` 模型提供商。模型选择器旁的积分胶囊只在 provider 为 `antdigital` 时出现；设置页的额度显示不依赖模型提供商。
 
@@ -63,6 +63,14 @@
 页面还提供「刷新」按钮，自动刷新间隔可在设置页调整（关闭 / 1 / 5 / 15 分钟，默认 5 分钟，保存在页面侧）。Host 端会把 15 秒内的状态请求合并，手动「刷新」会强制读取最新数据（2 秒节流）。控制台连续多次不可达时会进入最长 4 分钟的退避，期间直接复用上次的失败结果，不再连续请求。设置页会提示「积分胶囊只在模型提供商为 antdigital 时显示；本插件不配置模型 API」。如果刷新失败但仍有上次数据，会显示「上次刷新失败，以下为上次数据」以及上次成功更新的日期和时间；Cookie 过期时胶囊会变灰并显示「已过期」。
 
 Cookie 输入框默认遮盖内容，可点「显示/隐藏」切换；清除 Cookie 需要二次确认。保存手动 Cookie 时可勾选「同时重置一键登录窗口」（默认勾选），避免之后一键登录重新发现旧账号并覆盖当前 Cookie。
+
+[![DSH 设置页：蚂蚁数科 MaaS 积分状态卡与一键登录](docs/images/antdigital-login-success1.png)](docs/images/antdigital-login-success1.png)
+
+设置页额度卡片（剩余 / 总量、最早到期、按量余额、套餐）与一键登录入口。
+
+[![DSH 设置页：控制台 Cookie 管理区](docs/images/antdigital-login-success2.png)](docs/images/antdigital-login-success2.png)
+
+控制台 Cookie 管理区：手动粘贴、显示 / 隐藏、保存与清除。
 
 ### 4. 输入框积分胶囊
 
@@ -531,7 +539,7 @@ GET https://maas.antdigital.com/api/v1/tenants/<tenantId>/balance
 - `locale/zh.json`、`locale/en.json`：插件详情页元数据和界面语言资源。
 - `cordis.patch.yml`：把插件注册到 DSH 的 Loader patch。
 - `icon.svg`：插件图标。
-- `docs/images/`：README 使用的控制台截图。
+- `docs/images/`：README 与市场展示使用的截图（插件界面与控制台页面）。
 - `package.json`：插件清单、导出项、打包文件列表和版本号。
 - 打包：在插件目录执行 `pnpm pack`，会生成 `dsh-antdigital-credits-<版本>.tgz`；发布用的源码 ZIP 可用 `git archive` 生成。
 - 测试：在插件目录执行 `npm test`（等价于 `node test/plugin.test.js`），覆盖 Cookie 解析、凭据迁移、路由鉴权和状态缓存。
@@ -580,7 +588,7 @@ A DeepSeek Harness (DSH) plugin that shows the AntDigital MaaS Token Plan credit
 - Repository: <https://github.com/LxxfyHcc/dsh-antdigital-credits>
 - Releases: <https://github.com/LxxfyHcc/dsh-antdigital-credits/releases>
 - License: MIT
-- Current version: 1.3.2
+- Current version: 1.4.3
 
 The plugin only reads and displays console data. It does **not** provide model APIs or configure the `antdigital` provider. The composer credit pill appears only when the selected model's provider is `antdigital`.
 
@@ -591,6 +599,14 @@ The plugin only reads and displays console data. It does **not** provide model A
 - **Settings page**: shows remaining/total Credits, used Credits and percentage when available, the earliest expiry, pay-as-you-go balance when available, the active plan and the last update time. A manual Refresh button is provided and the page refreshes automatically every five minutes; the Host coalesces requests within 15 seconds. The page states that the composer pill requires provider `antdigital`, and marks old data when a refresh fails. Clear Cookie requires a second confirmation.
 - **Composer pill**: when the selected provider is `antdigital`, a pill next to the model picker shows `Credits <remaining> · expires <YYYY-MM-DD>`. Hovering or focusing it shows remaining/total, used Credits and percentage, the full earliest-expiry time plus relative days, the plan, the balance and the update time. Without a Cookie it shows "Credits not configured"; on an error it shows "Credits unavailable"; if a refresh fails after earlier data, it keeps the values and appends `stale`. It is hidden for other providers.
 - **Languages**: Chinese and English.
+
+[![DSH settings page: AntDigital MaaS credit card and one-click login](docs/images/antdigital-login-success1.png)](docs/images/antdigital-login-success1.png)
+
+The settings page credit card (remaining / total, earliest expiry, pay-as-you-go balance, plan) and the one-click login entry.
+
+[![DSH settings page: console Cookie management](docs/images/antdigital-login-success2.png)](docs/images/antdigital-login-success2.png)
+
+Console Cookie management: manual paste, show / hide, save and clear.
 
 ### Requirements
 
